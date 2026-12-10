@@ -1,0 +1,84 @@
+FABLE GarageDoor — HomeSpan 이관 + 실장치 핀맵 정합
+========================================================
+빌드 기준: ESP32-S3 / Arduino ESP32 Core 3.x / HomeSpan
+
+이 빌드의 목적
+--------------
+기존 ESPHap 기반 EspHap_GarageDoor 가 ESP32 코어 3.x 에서 컴파일되지
+않던 문제(wolfSSL/ESPHap의 esp_random 등 미해결)와 방해물(Obstruction)
+오탐을 해결하기 위해, 프레임워크를 HomeSpan 으로 이관하고 ParkGuard 의
+모듈 아키텍처(부팅분기/WiFi/CLI/웹콘솔/로그/워치독/메일) 위에 재구성했다.
+
+핵심 결정
+--------------
+1. 프레임워크: ESPHap/wolfSSL  →  HomeSpan (코어 3.x 정상 빌드)
+2. HomeKit 프로파일: GarageDoorOpener 유지
+     CurrentDoorState / TargetDoorState / ObstructionDetected
+3. 감지 방식: 위치센서(top/mid/bot) + 모터방향센서(fwd/rvs)
+4. 제어 출력: RELAY(15) + OPEN_DEDICATE(8) + CLOSE_DEDICATE(18)
+5. 방해물: 하드웨어에 감지 수단·정지 기능이 없어 항상 0(없음) 고정
+     → 원본의 STOPPED→obstruction=1 오탐 제거
+
+실장치 핀맵 100% 정합 (원본 config.h / .ino 대조)
+--------------
+RELAY            15      OPEN_DEDICATE    8      CLOSE_DEDICATE   18
+DOOR_TOP/MID/BOT 9/10/11 MOTOR_FWD/RVS    12/13
+OPMODE           7  (INPUT_PULLUP, HIGH=위치+모터 모드)
+UNPAIR           6  (홈킷 페어링 해제 버튼, 2초 유지)
+RSVD_OPEN/CLOSE  16/17 (원본 대체감지 전용 — 본 펌웨어 미사용, 안전 풀업)
+STATUS_LED       LED_BUILTIN (원본과 동일, 보드정의 따름)
+  → 13개 항목 전부 일치, 핀 중복 없음
+
+방해물 오탐 개선
+--------------
+- 위치센서 안정화 읽기(stable_read): 모터 정지 순간 접점 바운싱으로
+  STOPPED 오판이 나던 것을, POS_STABLE_SAMPLES회 연속 동일할 때만 확정.
+- ObstructionDetected 항상 0 고정.
+
+노이즈 하드닝 (전 센서 200ms 채터링 방지)  ★ 최신
+--------------
+노이즈가 많은 환경 + 모터 정지 시점 역방향 전류 스파이크 대응:
+- 위치센서(top/mid/bot): 안정화 유지시간 25ms → 200ms 상향
+    POS_STABLE_SAMPLES 40 × POS_STABLE_INTERVAL 5ms
+- 모터센서(fwd/rvs): "엣지 순간만 확인" → "매 폴마다 상시 200ms 안정화"
+    MOTOR_STABLE_SAMPLES 20 × MOTOR_STABLE_INTERVAL 10ms
+    → 200ms 미만의 역기전력 스파이크는 애초에 안정 레벨로 확정되지 않아 무시
+- 정지 직후 반대방향 마스킹(MOTOR_REVERSE_MASK_MS = 400ms):
+    한쪽 모터가 정지로 확정된 직후 반대 채널의 새 ACTIVE 를 억제.
+    정지 순간 유도되는 역전류가 "즉시 반대방향 구동"으로 오인되는 것을 이중 차단.
+- 부작용: 정상 상태에서도 모터 판정에 최대 ~400ms 지연이 생기나(FWD+RVS
+    각 200ms 안정화), 별도 태스크(코어0)라 메인/HomeSpan 을 막지 않고
+    차고문 특성상 체감 지연 없음.
+
+ParkGuard 선진기능 이식
+--------------
+- 다단 신호처리(디바운스→확정카운터→dwell) 개념을 도어 센서 판정에 반영.
+- 모터 엣지 채터링 방지(MOTOR_CHAT_MAX × interval 유지 확인).
+- 네트워크 독립 감지: AP/STA 어느 모드에서도 상태 추종 동작(원격 제어는 STA).
+- CLI/웹콘솔을 도어용으로 전면 교체(open/close/stop, 센서 진단, 릴레이 테스트).
+
+CLI 명령 (Web Console POST /api/cli)
+--------------
+  status  door  open  close  stop  test <relay|led>
+  set/get  log  reboot  factory  hap  wifi  wdt  time  mail  top  net
+
+GPIO 초기화 순서 (부팅 부유 구간 제거)  ★ 최신
+--------------
+- 입력핀 풀업(DoorSense::initPins)과 출력핀 Fail-Safe(DoorControl::begin)를
+  setup() 최상단(Serial.begin 직후)으로 이동.
+    이전: homeSpan.begin(WiFi 연결, 수 초) 뒤에야 입력핀 풀업 → 그 동안
+          입력핀 10개가 부유하며 노이즈에 노출.
+    이후: 부팅 직후 즉시 풀업/LOW 확정 → 부유 구간 제거.
+- initPins() 는 idempotent(중복 호출 무해). begin()도 내부에서 한번 더 호출.
+- 입력핀 전수: 위치 9/10/11, 모터 12/13, OPMODE 7, UNPAIR 6, 예약 16/17,
+  BOOT 0 → 모두 INPUT_PULLUP 확인.
+- 노이즈 심한 배선(모터 근처/장거리)은 내부 풀업(~45k)만으로 부족할 수 있어
+  외부 4.7~10k 풀업 병용 권장.
+
+주의
+--------------
+- 실제 모터 연결 시 test relay / 웹 test_relay 는 도어를 실제로 움직인다.
+- FEATURE 상 실제 인터럽트 모드는 사용하지 않는다(폴링 태스크 기반).
+- HomeKit Setup Code 기본값은 실사용 전 CLI(set setup_code) 로 변경 권장.
+- FEATURE 상 실제 인터럽트 모드는 사용하지 않는다(폴링 태스크 기반).
+- HomeKit Setup Code 기본값은 실사용 전 CLI(set setup_code) 로 변경 권장.
