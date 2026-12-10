@@ -1,5 +1,7 @@
 # FABLE GarageDoor
 
+한국어 · [English](README.en.md)
+
 **오즈시스템 IoT 시리즈 3 · 차고 문을 Apple 홈으로**
 
 기존 차고 문 오프너를 ESP32-S3와 HomeSpan으로 제어합니다. 릴레이로 오프너에 명령을 보내고 위치와 모터 방향 센서를 읽어 열림·닫힘·이동 상태를 Apple 홈에 표시합니다.
