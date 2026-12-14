@@ -1,82 +1,82 @@
 // =============================================================================
-// time_provider.cpp — NTP 동기화 + 시간 포맷
+// time_provider.cpp — NTP synchronisation + time format
 // =============================================================================
 #include "time_provider.h"
 #include "app_config.h"
 #include "app_log.h"
 #include <WiFi.h>
 #include <time.h>
-#include <esp_sntp.h>          // sntp_set_sync_interval 등
+#include <esp_sntp.h>          // sntp_set_sync_interval etc.
 
 // =====================================================================
-// 상수
+// Constants
 // =====================================================================
-// 주 NTP 서버 + 보조 (한국 NTP 서버 우선)
-//   주의: Arduino 번들 lwIP은 NTP 서버를 1개만 사용하고 2·3번째는 무시한다.
-//   따라서 SERVER_1이 실질적으로 유일한 서버다 (SERVER_2는 문서상 fallback).
+// Primary NTP server + secondary (Korean NTP servers first)
+//   Note: the lwIP bundled with Arduino uses only one NTP server and ignores the 2nd and 3rd.
+//   So SERVER_1 is effectively the only server (SERVER_2 is a fallback on paper).
 #define NTP_SERVER_1   "kr.pool.ntp.org"
 #define NTP_SERVER_2   "time.google.com"
 
-// 표준시 오프셋은 Settings(gmtOffsetSec)에서 읽는다. 아래 헬퍼가 POSIX TZ
-// 문자열을 offset으로부터 동적으로 생성한다 (예: +9h → "UTC-9", +5:30 → "UTC-5:30").
-//   POSIX TZ는 부호가 반대다: UTC+9는 "UTC-9"로 쓴다 (로컬=UTC-오프셋 관점).
+// The time-zone offset is read from Settings (gmtOffsetSec). The helper below builds the
+// POSIX TZ string dynamically from the offset (e.g. +9h → "UTC-9", +5:30 → "UTC-5:30").
+//   POSIX TZ has the opposite sign: UTC+9 is written "UTC-9" (local = UTC - offset view).
 
-// SNTP 자동 polling 간격 (24시간)
-//   ESP-IDF의 lwIP SNTP 클라이언트는 configTime() 호출 시 백그라운드 polling을
-//   자동으로 시작한다. 기본값은 빌드마다 다르지만 보통 1시간 또는 더 짧음
-//   (Arduino-ESP32 일부 빌드에서 8분 관찰).
+// SNTP automatic polling interval (24 hours)
+//   ESP-IDF's lwIP SNTP client starts background polling automatically when
+//   configTime() is called. The default differs per build but is usually 1 hour or shorter
+//   (8 minutes observed in some Arduino-ESP32 builds).
 //
-//   본 프로젝트는 가정용 IoT 디바이스이므로 굳이 자주 동기화할 필요 없다.
-//   24시간 주기면 일반적인 RTC drift(일 단위 수 초)를 보정하기에 충분하고,
-//   공용 NTP 서버에 부담도 덜 준다.
+//   This project is a home IoT device, so there is no need to sync often.
+//   A 24-hour period is enough to correct typical RTC drift (a few seconds a day),
+//   and it puts less load on public NTP servers.
 //
-//   sntp_set_sync_interval()은 RFC 4330 최소값 15초로 제한.
-//   24시간 = 86400000 ms. uint32_t 범위 내(최대 약 49일).
+//   sntp_set_sync_interval() is limited to the RFC 4330 minimum of 15 s.
+//   24 hours = 86400000 ms. Within uint32_t range (max about 49 days).
 #define SYNC_INTERVAL_MS  (24UL * 60UL * 60UL * 1000UL)
 
-// 첫 동기화 재시도 정책
-//   - 5초 간격으로 6회 재시도 = 총 30초
-//   - 모두 실패 시 esp_sntp_stop()으로 ESP-IDF 자동 polling 중단 (고집 안 부림)
-//   - 그 후 RETRY_AFTER_FAIL_MS(6시간) 후 재시도
+// First-sync retry policy
+//   - 6 retries 5 s apart = 30 s in total
+//   - if all fail, stop ESP-IDF's automatic polling with esp_sntp_stop() (do not insist)
+//   - then retry after RETRY_AFTER_FAIL_MS (6 hours)
 //
-//   "고집 부리지 않는" 정책 — WiFi는 살아있는데 NTP 서버만 막힌 환경에서
-//   ESP-IDF 기본 동작(30초~1분 간격 무한 polling)을 회피.
-#define INITIAL_RETRY_INTERVAL_MS   5000UL              // 5초
-#define INITIAL_RETRY_COUNT         6                    // 총 6회 = 30초
-#define RETRY_AFTER_FAIL_MS         (6UL * 60UL * 60UL * 1000UL)  // 6시간
+//   A "do not insist" policy — avoids ESP-IDF's default behaviour (endless polling every
+//   30 s~1 min) in an environment where Wi-Fi is alive but only the NTP server is blocked.
+#define INITIAL_RETRY_INTERVAL_MS   5000UL              // 5 s
+#define INITIAL_RETRY_COUNT         6                    // 6 in total = 30 s
+#define RETRY_AFTER_FAIL_MS         (6UL * 60UL * 60UL * 1000UL)  // 6 hours
 
 // =====================================================================
-// 내부 상태
+// Internal state
 // =====================================================================
 static bool     s_synced = false;
-static uint32_t s_lastSyncMs = 0;       // 마지막 NTP 응답 수신 시점 (millis)
+static uint32_t s_lastSyncMs = 0;       // time the last NTP reply was received (millis)
 
-// 동기화 task — 첫 시도 + 실패 시 6시간 후 재시도 루프
+// Sync task — first attempt + retry loop 6 hours later on failure
 static TaskHandle_t s_taskHandle = nullptr;
 
 // =====================================================================
-// offset(초) → POSIX TZ 문자열 생성 (각괄호 형식)
+// offset (s) → build a POSIX TZ string (angle-bracket form)
 // -----------------------------------------------------------------------------
-// [왜 각괄호 형식인가]
-//   "UTC-9" 같은 단순 형식은 ESP32 newlib에서 제대로 파싱되지 않는 경우가 있다.
-//   존 이름 "UTC" 뒤의 부호·숫자가 이름의 연장인지 offset인지 파서가 혼동하여,
-//   offset이 0으로 처리되고 시각이 UTC로 남는 버그가 실측되었다.
+// [Why the angle-bracket form]
+//   A simple form such as "UTC-9" is sometimes not parsed correctly by the ESP32 newlib.
+//   The parser confuses whether the sign and digits after the zone name "UTC" extend the
+//   name or are the offset; a bug was measured where the offset became 0 and time stayed UTC.
 //
-//   POSIX.1-2001 확장인 각괄호 형식 <name>offset 은 이름 경계를 명확히 하여
-//   이 문제를 없앤다. 예: 한국(+9) → "<+09>-9", 인도(+5:30) → "<+0530>-5:30".
+//   The angle-bracket form <name>offset, a POSIX.1-2001 extension, makes the name boundary
+//   clear and removes the problem. E.g. Korea (+9) → "<+09>-9", India (+5:30) → "<+0530>-5:30".
 //
-// [부호 규약 — 두 부호가 반대]
-//   - 각괄호 안 표시 이름: 직관적 부호 (동쪽 = +). 사람이 읽기 좋게.
-//   - 각괄호 뒤 offset 필드: POSIX 규약 (동쪽 = -). "로컬+offset=UTC" 정의.
-//   즉 한국은 이름 "+09", offset "-9" 로 부호가 서로 반대다.
+// [Sign convention — the two signs are opposite]
+//   - the display name inside the brackets: intuitive sign (east = +). Easy for people to read.
+//   - the offset field after the brackets: POSIX convention (east = -). Defined as "local+offset=UTC".
+//   So Korea has name "+09" and offset "-9", with opposite signs.
 // =====================================================================
 static void buildPosixTz(int32_t offsetSec, char* out, size_t n) {
-  // 표시 이름 (직관적 부호)
+  // display name (intuitive sign)
   char nSign = (offsetSec < 0) ? '-' : '+';
   int32_t na = (offsetSec < 0) ? -offsetSec : offsetSec;
   int nHH = na / 3600, nMM = (na % 3600) / 60;
 
-  // offset 필드 (POSIX 반전 부호)
+  // offset field (POSIX inverted sign)
   int32_t v = -offsetSec;
   char oSign = (v < 0) ? '-' : '+';
   int32_t oa = (v < 0) ? -v : v;
@@ -91,7 +91,7 @@ static void buildPosixTz(int32_t offsetSec, char* out, size_t n) {
   snprintf(out, n, "%s%s", nameBuf, offBuf);
 }
 
-// TZ 문자열을 setenv+tzset으로 즉시 적용 (이미 SNTP가 돌고 있을 때 사용)
+// Apply a TZ string at once with setenv+tzset (used when SNTP is already running)
 static void applyPosixTz(int32_t offsetSec) {
   char tz[24];
   buildPosixTz(offsetSec, tz, sizeof(tz));
@@ -101,32 +101,32 @@ static void applyPosixTz(int32_t offsetSec) {
 }
 
 void TimeProvider::applyTimezone() {
-  // TZ 환경변수를 갱신 (configTzTime/localtime 계열이 쓰는 값).
-  //   참고: 로그/시각 표시(formatTimestamp)는 TZ에 의존하지 않고 offset을
-  //   직접 더해 계산하므로, 웹에서 offset을 바꾸면 이 호출 없이도 다음 로그부터
-  //   자동 반영된다. 그래도 TZ 환경변수 일관성을 위해 함께 갱신해 둔다.
+  // Update the TZ environment variable (the value used by configTzTime/localtime and friends).
+  //   Note: log/time display (formatTimestamp) does not depend on TZ but adds the offset
+  //   directly, so when the offset is changed on the web it takes effect from the next log
+  //   even without this call. TZ is still updated for consistency of the environment variable.
   applyPosixTz(settings.gmtOffsetSec());
 }
 
 // =====================================================================
-// SNTP 동기화 콜백
-//   ESP-IDF SNTP가 NTP 응답을 받을 때마다 호출.
-//   첫 호출 + 24시간마다 자동 호출됨.
+// SNTP sync callback
+//   Called each time ESP-IDF SNTP receives an NTP reply.
+//   Called on the first reply + automatically every 24 hours.
 // =====================================================================
 static void onSntpSync(struct timeval* tv) {
   bool firstSync = !s_synced;
   s_synced = true;
   s_lastSyncMs = millis();
 
-  // TZ에 의존하지 않고 UTC epoch + offset으로 로컬 시각 계산 (formatTimestamp와 동일 원리).
-  //   ESP-IDF SNTP 재동기화가 TZ 환경변수를 잃어도 항상 올바른 로컬 시각을 찍는다.
+  // Compute local time from the UTC epoch + offset without depending on TZ (same principle as formatTimestamp).
+  //   Always prints the correct local time even if an ESP-IDF SNTP re-sync loses the TZ environment variable.
   time_t localSec = tv->tv_sec + settings.gmtOffsetSec();
   struct tm timeinfo;
   gmtime_r(&localSec, &timeinfo);
 
-  // 첫 동기화는 INFO, 이후 주기적 재동기화(24h)는 DEBUG로 낮춰 로그 스팸 방지.
-  //   ESP-IDF SNTP가 초기 동기화 시 콜백을 연속 여러 번 호출하는 경우가 있어
-  //   firstSync 구분 없이 매번 INFO로 찍으면 동일 시각 로그가 중복 출력된다.
+  // The first sync is INFO; later periodic re-syncs (24h) are lowered to DEBUG to avoid log spam.
+  //   ESP-IDF SNTP sometimes calls the callback several times in a row on the initial sync, so
+  //   logging INFO every time without telling firstSync apart prints duplicate same-time logs.
   if (firstSync) {
     LOGI("TIME", "NTP sync: %04d-%02d-%02d %02d:%02d:%02d (local)",
          timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
@@ -139,14 +139,14 @@ static void onSntpSync(struct timeval* tv) {
 }
 
 // =====================================================================
-// 한 번의 SNTP 시작 + 30초 동안 응답 대기
+// One SNTP start + wait 30 s for a reply
 //
-// 반환:
-//   true  - 동기화 성공 (s_synced = true)
-//   false - 30초 내 응답 없음. 호출자가 esp_sntp_stop() 후 재시도 결정
+// Returns:
+//   true  - sync succeeded (s_synced = true)
+//   false - no reply within 30 s. The caller decides on esp_sntp_stop() and retrying
 //
-// SNTP는 한 번 init 후 같은 설정 유지. 재시도 시엔 esp_sntp_stop() 호출 후
-// 다시 시작하지 말고 그냥 대기만 더 하면 됨 (ESP-IDF가 백그라운드 polling).
+// SNTP keeps the same settings once initialised. On a retry, do not call esp_sntp_stop()
+// and restart; just wait longer (ESP-IDF polls in the background).
 // =====================================================================
 static bool waitForFirstSync(uint32_t timeoutMs) {
   uint32_t startMs = millis();
@@ -160,79 +160,79 @@ static bool waitForFirstSync(uint32_t timeoutMs) {
 }
 
 // =====================================================================
-// 동기화 task — 첫 시도 + 실패 시 6시간 대기 후 재시도 루프
+// Sync task — first attempt + retry loop after a 6-hour wait on failure
 // =====================================================================
 static void syncTask(void* arg) {
-  // 첫 동기화 — WiFi 연결될 때까지 대기
+  // First sync — wait until Wi-Fi connects
   for (;;) {
     if (WiFi.status() == WL_CONNECTED) break;
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
 
-  // SNTP 동기화 콜백 등록 (configTime 전에 등록해야 첫 응답도 받음)
+  // Register the SNTP sync callback (must be registered before configTime to catch the first reply too)
   sntp_set_time_sync_notification_cb(onSntpSync);
 
-  // 동기화 간격 설정 (24시간) — configTime이 sntp_init을 호출할 때 적용됨
+  // Set the sync interval (24 hours) — applied when configTime calls sntp_init
   sntp_set_sync_interval(SYNC_INTERVAL_MS);
 
-  // 영구 루프 — 동기화 시도 + 실패 시 6시간 대기 후 재시도
+  // Endless loop — sync attempt + retry after a 6-hour wait on failure
   for (;;) {
     LOGI("TIME", "Starting NTP sync (server=%s, retry=%us×%u)",
          NTP_SERVER_1,
          (unsigned)(INITIAL_RETRY_INTERVAL_MS / 1000),
          (unsigned)INITIAL_RETRY_COUNT);
 
-    // (1) 타임존을 먼저 명시적으로 설정 (offset 기반 동적 생성 - 유지)
+    // (1) set the time zone explicitly first (built dynamically from the offset - kept)
     char tz[24];
     buildPosixTz(settings.gmtOffsetSec(), tz, sizeof(tz));
     LOGI("TIME", "SNTP init: TZ=%s server=%s", tz, NTP_SERVER_1);
 
-    // (2) SNTP 시작 — 이전 검증된 방식과 동일한 검증된 방식.
-    //   configTime()이 내부적으로 sntp_init()을 호출해 자동 polling을 시작한다.
-    //   저수준 esp_sntp_* 직접 제어는 재동기화 콜백이 폭주하는 문제가 있어
-    //   Arduino 표준 래퍼 configTime으로 되돌린다(검증됨).
+    // (2) start SNTP — the same proven method as before.
+    //   configTime() calls sntp_init() internally and starts automatic polling.
+    //   Direct low-level esp_sntp_* control had a problem with runaway re-sync callbacks,
+    //   so it goes back to the standard Arduino wrapper configTime (proven).
     configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
 
-    // TZ 적용 (configTime이 TZ를 건드릴 수 있으므로 이후에 다시 설정)
+    // apply TZ (set again afterwards, since configTime may touch TZ)
     setenv("TZ", tz, 1);
     tzset();
 
-    // 30초 동안 응답 대기 (5초 간격 × 6회)
+    // wait 30 s for a reply (5 s interval × 6)
     uint32_t timeoutMs = INITIAL_RETRY_INTERVAL_MS * INITIAL_RETRY_COUNT;
     if (waitForFirstSync(timeoutMs)) {
-      // 성공 — ESP-IDF SNTP가 24시간 주기로 자동 재동기화
+      // success — ESP-IDF SNTP re-syncs automatically every 24 hours
       LOGI("TIME", "NTP sync established. Auto-resync every %uh.",
            (unsigned)(SYNC_INTERVAL_MS / 3600000UL));
 
-      // 우리 task 종료 — 콜백만으로 충분 (24시간 polling은 ESP-IDF 처리)
+      // end our task — the callback alone is enough (24-hour polling is handled by ESP-IDF)
       s_taskHandle = nullptr;
       vTaskDelete(NULL);
       return;
     }
 
-    // 실패 — ESP-IDF 자동 polling을 끄고 6시간 후 재시도
-    //   고집 부리지 않는 정책: WiFi는 살아있는데 NTP만 막힌 환경에서
-    //   ESP-IDF 기본 동작(30초~1분 간격 무한 polling)을 회피
+    // failure — turn off ESP-IDF's automatic polling and retry after 6 hours
+    //   a "do not insist" policy: avoids ESP-IDF's default behaviour (endless polling
+    //   every 30 s~1 min) where Wi-Fi is alive but only NTP is blocked
     //
-    // [API 명명 주의]
-    //   ESP32 Arduino core 3.x (ESP-IDF v5.1 기반)에서 SNTP 함수 일부가
-    //   esp_sntp_* 접두사로 변경됨. sntp_stop은 더 이상 제공되지 않으므로
-    //   esp_sntp_stop을 사용해야 함.
+    // [API naming caution]
+    //   In ESP32 Arduino core 3.x (based on ESP-IDF v5.1) some SNTP functions were
+    //   renamed with the esp_sntp_* prefix. sntp_stop is no longer provided, so
+    //   esp_sntp_stop must be used.
     LOGE("TIME", "NTP sync failed after %us. Stopping SNTP, retry in %uh.",
          (unsigned)(timeoutMs / 1000),
          (unsigned)(RETRY_AFTER_FAIL_MS / 3600000UL));
     esp_sntp_stop();
 
-    // 6시간 대기. WiFi 끊기든 말든 그냥 잔다.
-    //   재시도 시 다시 WiFi 상태 확인.
+    // Wait 6 hours. Just sleep whether Wi-Fi drops or not.
+    //   Check the Wi-Fi state again on the retry.
     vTaskDelay(pdMS_TO_TICKS(RETRY_AFTER_FAIL_MS));
 
-    // WiFi 다시 확인 (6시간 동안 끊겼을 수도)
+    // check Wi-Fi again (it may have dropped during the 6 hours)
     while (WiFi.status() != WL_CONNECTED) {
       LOGI("TIME", "WiFi disconnected, waiting before NTP retry...");
-      vTaskDelay(pdMS_TO_TICKS(60000));   // 1분 간격으로 WiFi 복구 확인
+      vTaskDelay(pdMS_TO_TICKS(60000));   // check for Wi-Fi recovery every minute
     }
-    // WiFi 복구되면 루프 처음으로 돌아가서 SNTP 다시 시작
+    // once Wi-Fi recovers, go back to the top of the loop and start SNTP again
   }
 }
 
@@ -240,15 +240,15 @@ static void syncTask(void* arg) {
 // Public API
 // =====================================================================
 void TimeProvider::begin() {
-  if (s_taskHandle) return;   // 이미 시작됨
+  if (s_taskHandle) return;   // already started
 
-  // 동기화 task — WiFi 대기 → SNTP 시작 → 30초 응답 대기
-  //   성공: task 종료 (24시간 polling은 ESP-IDF가 자동 처리)
-  //   실패: esp_sntp_stop() + 6시간 대기 후 재시도 (영구 루프)
+  // Sync task — wait for Wi-Fi → start SNTP → wait 30 s for a reply
+  //   success: the task ends (24-hour polling is handled automatically by ESP-IDF)
+  //   failure: esp_sntp_stop() + retry after a 6-hour wait (endless loop)
   //
-  //   스택 4KB: configTime + DNS resolution + sntp 클라이언트에 충분
-  //   우선순위 1: 메인 loop과 동등 (백그라운드 작업)
-  //   Core 0: WiFi 스택과 같은 코어
+  //   4KB stack: enough for configTime + DNS resolution + the sntp client
+  //   priority 1: equal to the main loop (background work)
+  //   Core 0: the same core as the Wi-Fi stack
   BaseType_t ok = xTaskCreatePinnedToCore(
     syncTask, "TimeSync",
     4096, nullptr,
@@ -277,28 +277,28 @@ time_t TimeProvider::epochNow() {
 }
 
 // =====================================================================
-// 로그용 타임스탬프 포맷
-//   - synced=true:  "YYMMDD-HH:MM:SS.mmm"  (19자)
-//   - synced=false: "HH:MM:SS.mmm"          (12자, 부팅 후 경과시간)
+// Timestamp format for logs
+//   - synced=true:  "YYMMDD-HH:MM:SS.mmm"  (19 chars)
+//   - synced=false: "HH:MM:SS.mmm"          (12 chars, time since boot)
 // =====================================================================
 void TimeProvider::formatTimestamp(char* buf, size_t bufsz) {
   if (s_synced) {
-    // NTP 동기화됨 — 로컬 시각 표시
+    // NTP synced — show local time
     //
-    // [TZ 환경변수에 의존하지 않는다]
-    //   localtime_r()은 TZ 환경변수에 의존하는데, ESP-IDF SNTP 재동기화가
-    //   TZ를 잃어버리면 UTC로 돌아가는 문제가 있었다. 그래서 여기서는
-    //   TZ에 의존하지 않고, UTC epoch에 offset(초)을 직접 더한 뒤 gmtime_r로
-    //   분해한다. gmtime_r은 TZ와 무관하게 항상 UTC 기준으로 동작하므로,
-    //   "UTC + offset"을 gmtime_r에 넣으면 TZ 상태와 상관없이 정확한 로컬
-    //   시각이 나온다. (표시 전용 경로라 이 방식이 가장 견고하다.)
+    // [Does not depend on the TZ environment variable]
+    //   localtime_r() depends on the TZ environment variable, and there was a problem where
+    //   an ESP-IDF SNTP re-sync lost TZ and fell back to UTC. So here it does not depend on
+    //   TZ: it adds the offset (s) directly to the UTC epoch and splits it with gmtime_r.
+    //   gmtime_r always works on UTC regardless of TZ, so feeding "UTC + offset" to
+    //   gmtime_r gives the correct local time whatever the TZ state.
+    //   (It is a display-only path, so this approach is the most robust.)
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     time_t localSec = tv.tv_sec + settings.gmtOffsetSec();
     struct tm timeinfo;
     gmtime_r(&localSec, &timeinfo);
 
-    // YY = 연도 끝 두 자리 (2026 → 26)
+    // YY = last two digits of the year (2026 → 26)
     snprintf(buf, bufsz, "%02d%02d%02d-%02d:%02d:%02d.%03ld",
              timeinfo.tm_year % 100,        // YY
              timeinfo.tm_mon + 1,            // MM
@@ -308,7 +308,7 @@ void TimeProvider::formatTimestamp(char* buf, size_t bufsz) {
              timeinfo.tm_sec,
              (long)(tv.tv_usec / 1000));     // mmm
   } else {
-    // 동기화 전 — 기존 millis() 경과시간 형식
+    // before sync — the existing millis() elapsed-time format
     uint32_t ms = millis();
     uint32_t s  = ms / 1000;
     uint32_t m  = s / 60;

@@ -1,215 +1,215 @@
 // =============================================================================
 // app_config.h
-//   FABLE GarageDoor 펌웨어 전역 설정
-//   - 핀맵, 도어 타이밍 기본값, NVS 키 네임스페이스
-//   - 런타임 변경 가능한 값은 Settings 클래스에서 NVS로 영속화 (app_config.cpp)
-//   - 빌드타임 고정값은 #define
+//   Global settings of the FABLE GarageDoor firmware
+//   - pin map, door timing defaults, NVS key namespaces
+//   - values changeable at run time are persisted to NVS by the Settings class (app_config.cpp)
+//   - values fixed at build time are #defines
 //
-//   [프로젝트]
-//     Apple HomeKit 차고문 개폐 컨트롤러. 릴레이 펄스로 문을 열고/닫고/정지하며,
-//     위치센서(top/mid/bot) + 모터방향센서(fwd/rvs)로 문의 실제 상태를 추종해
-//     HomeKit GarageDoorOpener 프로파일(CurrentDoorState/TargetDoorState/
-//     ObstructionDetected)에 노출한다.
+//   [Project]
+//     An Apple HomeKit garage door controller. It opens/closes/stops the door with relay pulses,
+//     tracks the door's real state with position sensors (top/mid/bot) + motor direction sensors
+//     (fwd/rvs), and exposes it through the HomeKit GarageDoorOpener profile (CurrentDoorState/
+//     TargetDoorState/ObstructionDetected).
 //
-//   [ParkGuard 프레임워크로부터의 변경]
-//     감지 백엔드   XKC-KL800 / 거리 / UART2   →  위치·모터 센서 / GPIO 직독
-//     출력          STOP 사인 3색 LED          →  릴레이 펄스(열기/닫기/정지)
-//     HomeKit       Contact+Event+Humidity     →  GarageDoorOpener (단일 서비스)
-//     상태          FAR / NEAR / STOP          →  OPEN/CLOSED/OPENING/CLOSING/STOPPED
+//   [Changes from the ParkGuard framework]
+//     Sensing       XKC-KL800 / distance / UART2   →  position/motor sensors / direct GPIO read
+//     Output        STOP-sign 3-colour LED         →  relay pulse (open/close/stop)
+//     HomeKit       Contact+Event+Humidity         →  GarageDoorOpener (single service)
+//     State         FAR / NEAR / STOP              →  OPEN/CLOSED/OPENING/CLOSING/STOPPED
 //
-//   [계승(ESPHap 원본 EspHap_GarageDoor)]
-//     릴레이/전용핀 제어 시퀀스, 위치·모터 센서 판정 로직, 채터링 방지.
-//     프레임워크만 ESPHap → HomeSpan 으로 이관.
+//   [Inherited (from the ESPHap original EspHap_GarageDoor)]
+//     the relay/dedicated-pin control sequence, the position/motor sensor judgement logic, chatter prevention.
+//     Only the framework was moved from ESPHap → HomeSpan.
 // =============================================================================
 #pragma once
 
 #include <Arduino.h>
 
 // =====================================================================
-// 펌웨어 메타
+// Firmware metadata
 // =====================================================================
 #define FW_NAME        "GarageDoor"
 #define FW_VERSION     "1.0.0"
 #define FW_BUILD_DATE  __DATE__ " " __TIME__
 
 // =====================================================================
-// ★ 보드 선택 ★  — 사용하는 보드에 맞춰 하나만 1 로 둔다.
-//   보드마다 온보드 WS2812 RGB LED 의 핀 번호와 색 순서가 다르다.
-//     BOARD_DEVKITC   : ESP32-S3-DevKitC   LED=GPIO48, 색순서 GRB
-//     BOARD_LOLIN_S3  : LOLIN S3 / S3 Pro  LED=GPIO38, 색순서 GRB(*)
-//   (*) LOLIN 색순서는 실기 확인 후 필요시 LED_COLOR_ORDER 를 조정.
+// ★ Board selection ★  — set exactly one to 1 for the board you use.
+//   The pin number and colour order of the on-board WS2812 RGB LED differ per board.
+//     BOARD_DEVKITC   : ESP32-S3-DevKitC   LED=GPIO48, colour order GRB
+//     BOARD_LOLIN_S3  : LOLIN S3 / S3 Pro  LED=GPIO38, colour order GRB(*)
+//   (*) check the LOLIN colour order on real hardware and adjust LED_COLOR_ORDER if needed.
 // =====================================================================
-#define BOARD_DEVKITC   1    // ← 현재 개발 보드 (ESP32-S3-DevKitC)
-#define BOARD_LOLIN_S3  0    // ← 최종 타겟 (LOLIN S3 Pro)
+#define BOARD_DEVKITC   1    // ← current development board (ESP32-S3-DevKitC)
+#define BOARD_LOLIN_S3  0    // ← final target (LOLIN S3 Pro)
 
 #if (BOARD_DEVKITC + BOARD_LOLIN_S3) != 1
-  #error "app_config.h: BOARD_DEVKITC / BOARD_LOLIN_S3 중 정확히 하나만 1 이어야 합니다."
+  #error "app_config.h: exactly one of BOARD_DEVKITC / BOARD_LOLIN_S3 must be 1."
 #endif
 
 #if BOARD_DEVKITC
-  #define STATUS_LED_GPIO    48          // DevKitC 온보드 RGB LED
-  #define LED_COLOR_ORDER    NEO_GRB     // DevKitC 색 순서
+  #define STATUS_LED_GPIO    48          // DevKitC on-board RGB LED
+  #define LED_COLOR_ORDER    NEO_GRB     // DevKitC colour order
   #define BOARD_NAME         "ESP32-S3-DevKitC"
 #elif BOARD_LOLIN_S3
-  #define STATUS_LED_GPIO    38          // LOLIN S3 Pro 온보드 RGB LED
-  #define LED_COLOR_ORDER    NEO_GRB     // 실기 확인 후 필요시 조정
+  #define STATUS_LED_GPIO    38          // LOLIN S3 Pro on-board RGB LED
+  #define LED_COLOR_ORDER    NEO_GRB     // adjust if needed after checking on real hardware
   #define BOARD_NAME         "LOLIN S3 Pro"
 #endif
 
 // =====================================================================
-// HomeKit 액세서리 정보
+// HomeKit accessory information
 // =====================================================================
-#define HK_DISPLAY_NAME    "GarageDoor"         // mDNS 호스트 (ASCII only)
-#define HK_NAME_DOOR       "GarageDoor"         // 홈 앱 표시 이름 (GarageDoorOpener)
+#define HK_DISPLAY_NAME    "GarageDoor"         // mDNS host (ASCII only)
+#define HK_NAME_DOOR       "GarageDoor"         // name shown in the Home app (GarageDoorOpener)
 #define HK_MANUFACTURER    "OZ-Systems"
 #define HK_MODEL           "ESP32S3-GarageDoor-v1"
-#define HK_CATEGORY        Category::GarageDoorOpeners   // 홈 앱 표시 카테고리
+#define HK_CATEGORY        Category::GarageDoorOpeners   // category shown in the Home app
 
-// HomeKit Setup Code (8자리 숫자, 하이픈 없음)
-//   단순 패턴(반복/순차)은 HomeSpan이 거부하므로 실설치 시 CLI로 변경 권장
+// HomeKit Setup Code (8 digits, no hyphens)
+//   simple patterns (repeated/sequential) are rejected by HomeSpan, so changing it via the CLI is recommended for a real installation
 #define HK_DEFAULT_SETUP_CODE  "46637726"
 
 // =====================================================================
-// GPIO 핀맵 (ESP32-S3) — 원본 EspHap_GarageDoor config.h 계승
+// GPIO pin map (ESP32-S3) — inherited from the original EspHap_GarageDoor config.h
 // =====================================================================
 //
-// [제어 출력]
-//   RELAY_PIN      : 공용 트리거 릴레이. 전용핀과 함께 200ms 펄스.
-//   OPEN_DEDICATE  : 열기 전용 라인 (Active-HIGH 펄스)
-//   CLOSE_DEDICATE : 닫기 전용 라인 (Active-HIGH 펄스)
-//   정지(STOP)는 OPEN_DEDICATE 를 한 번 눌러 처리(원본 click_stop_door 계승).
-#define PIN_RELAY          15   // 공용 릴레이 트리거 (Active-HIGH)
-#define PIN_OPEN_DEDICATE  8    // 열기 전용 (Active-HIGH)
-#define PIN_CLOSE_DEDICATE 18   // 닫기 전용 (Active-HIGH)
+// [Control outputs]
+//   RELAY_PIN      : shared trigger relay. 200ms pulse together with a dedicated pin.
+//   OPEN_DEDICATE  : open-only line (active-HIGH pulse)
+//   CLOSE_DEDICATE : close-only line (active-HIGH pulse)
+//   STOP is handled by pressing OPEN_DEDICATE once (inherits the original click_stop_door).
+#define PIN_RELAY          15   // shared relay trigger (active-HIGH)
+#define PIN_OPEN_DEDICATE  8    // open only (active-HIGH)
+#define PIN_CLOSE_DEDICATE 18   // close only (active-HIGH)
 
-// [도어 위치 센서] — 문틀 상/중/하 근접/리밋 (INPUT_PULLUP, LOW=감지)
-#define PIN_DOOR_TOP       9    // 상단 위치 센서
-#define PIN_DOOR_MID       10   // 중단 위치 센서
-#define PIN_DOOR_BOT       11   // 하단 위치 센서
+// [Door position sensors] — proximity/limit at the top/middle/bottom of the frame (INPUT_PULLUP, LOW=detected)
+#define PIN_DOOR_TOP       9    // top position sensor
+#define PIN_DOOR_MID       10   // middle position sensor
+#define PIN_DOOR_BOT       11   // bottom position sensor
 
-// [모터 방향 센서] — 모터 구동 방향 신호 (INPUT_PULLUP, LOW=구동중)
-#define PIN_MOTOR_FWD      12   // 정방향(닫힘) 구동 감지
-#define PIN_MOTOR_RVS      13   // 역방향(열림) 구동 감지
+// [Motor direction sensors] — motor drive direction signals (INPUT_PULLUP, LOW=running)
+#define PIN_MOTOR_FWD      12   // forward (closing) drive detection
+#define PIN_MOTOR_RVS      13   // reverse (opening) drive detection
 
-// [운영 모드 선택] — 원본 OPMODE 계승
-//   원본은 이 핀으로 감지 방식을 런타임 전환했다:
-//     HIGH(개방/기본) = 위치센서+모터센서 방식 (본 펌웨어가 채택)
-//     LOW             = OPEN/CLOSE_SENSOR 출력 방식 (미채택)
-//   본 펌웨어는 위치+모터 방식만 지원하므로 INPUT_PULLUP 으로 잡아 HIGH 를
-//   보장하고, LOW 로 눌린 경우 로그 경고만 남긴다(동작은 위치+모터 유지).
-#define PIN_OPMODE         7    // INPUT_PULLUP, HIGH=위치+모터 모드
+// [Operating mode selection] — inherited from the original OPMODE
+//   The original switched the sensing method at run time with this pin:
+//     HIGH (open/default) = position sensor + motor sensor method (adopted by this firmware)
+//     LOW                 = OPEN/CLOSE_SENSOR output method (not adopted)
+//   This firmware supports only the position+motor method, so the pin is held with INPUT_PULLUP to
+//   guarantee HIGH; if it is pulled LOW, only a warning is logged (operation stays position+motor).
+#define PIN_OPMODE         7    // INPUT_PULLUP, HIGH=position+motor mode
 
-// [HomeKit 페어링 해제 버튼] — 원본 UNPARING_PIN 계승
-//   길게 누르면 HomeSpan 페어링/자격증명 초기화. (INPUT_PULLUP, LOW=눌림)
+// [HomeKit unpair button] — inherited from the original UNPARING_PIN
+//   a long press resets the HomeSpan pairing/credentials. (INPUT_PULLUP, LOW=pressed)
 #define PIN_UNPAIR         6
 
-// [방해물 감지 센서] — GPIO42 (INPUT_PULLUP, LOW=방해물 감지)
-//   물리 센서 입력. 평소 HIGH, 물체 감지 시 LOW.
-//   HomeKit ObstructionDetected 연동은 설정(obst_enabled)이 ON 일 때만 적용.
-//   기본은 OFF(미적용) — 기존처럼 방해물 없음(0)으로 보고.
+// [Obstruction detection sensor] — GPIO42 (INPUT_PULLUP, LOW=obstruction detected)
+//   physical sensor input. Normally HIGH, LOW when an object is detected.
+//   The HomeKit ObstructionDetected link applies only when the setting (obst_enabled) is ON.
+//   Default OFF (not applied) — reports no obstruction (0) as before.
 #define PIN_OBSTRUCTION    42
 
-// [예약 — 원본 OPEN/CLOSE_SENSOR_PIN]
-//   원본의 OPMODE=LOW 감지 방식 전용 핀. 본 펌웨어(위치+모터 방식)에서는
-//   사용하지 않는다. 다른 용도로 재배치하기 전까지 점유하지 않도록 예약만 한다.
-#define PIN_RSVD_OPEN_SNS  16   // (미사용 — 원본 OPEN_SENSOR_PIN)
-#define PIN_RSVD_CLOSE_SNS 17   // (미사용 — 원본 CLOSE_SENSOR_PIN)
+// [Reserved — the original OPEN/CLOSE_SENSOR_PIN]
+//   pins dedicated to the original's OPMODE=LOW sensing method. This firmware (position+motor
+//   method) does not use them. They are only reserved so they are not taken until reassigned.
+#define PIN_RSVD_OPEN_SNS  16   // (unused — the original OPEN_SENSOR_PIN)
+#define PIN_RSVD_CLOSE_SNS 17   // (unused — the original CLOSE_SENSOR_PIN)
 
-// [온보드 상태 LED / 버튼]
-//   LED 핀(STATUS_LED_GPIO)과 색순서(LED_COLOR_ORDER)는 파일 상단의
-//   ★보드 선택★ 블록에서 보드에 맞춰 자동 결정된다.
+// [On-board status LED / button]
+//   The LED pin (STATUS_LED_GPIO) and colour order (LED_COLOR_ORDER) are decided automatically
+//   for the board in the ★board selection★ block at the top of the file.
 //     DevKitC=GPIO48, LOLIN S3 Pro=GPIO38.
-//   과거 LED_BUILTIN/RGB_BUILTIN 매크로에 의존했다가 보드마다 값이 달라
-//   LED 가 안 켜지던 문제가 있어, 보드별 명시 고정 방식으로 바꿨다.
+//   It used to rely on the LED_BUILTIN/RGB_BUILTIN macros, but their values differ per board
+//   and the LED did not light up, so it was changed to explicit per-board fixed values.
 #define PIN_STATUS_LED     STATUS_LED_GPIO
-#define PIN_BOOT_BTN       0    // BOOT 버튼 - 멀티펑션
+#define PIN_BOOT_BTN       0    // BOOT button - multi-function
 
-// [사용 금지]
-//   GPIO19/20  내장 USB D-/D+
-//   GPIO26~32  내장 SPI 플래시
-//   GPIO33~37  N16R8 의 OPI PSRAM 이 점유
-//   GPIO43/44  UART0 (시리얼 콘솔)
-//   GPIO3/45/46 스트래핑 핀
+// [Do not use]
+//   GPIO19/20  built-in USB D-/D+
+//   GPIO26~32  built-in SPI flash
+//   GPIO33~37  taken by the OPI PSRAM of the N16R8
+//   GPIO43/44  UART0 (serial console)
+//   GPIO3/45/46 strapping pins
 
 // =====================================================================
-// 도어 제어 파라미터
+// Door control parameters
 // =====================================================================
 //
-// [센서 극성]
-//   위치센서: INPUT_PULLUP, 감지 시 LOW.
-//     top/mid/bot 가 모두 특정 조합일 때 완전 개방/폐쇄를 확정한다.
-//   모터센서: INPUT_PULLUP, 구동 중 LOW (H→L 구동 시작, L→H 정지).
-// 모터 방향 센서 구동중 레벨 (원본 계승: 구동 중 = LOW)
-//   ⚠️ 위치센서(top/mid/bot)는 이 매크로를 쓰지 않는다. 위치센서는
-//      classifyStopped()에서 직접 LOW/HIGH 로 판정한다:
-//        3개 모두 LOW = 완전 개방, 3개 모두 HIGH = 완전 폐쇄.
-#define DOOR_SENSOR_ACTIVE   LOW      // 모터센서 구동중 레벨
+// [Sensor polarity]
+//   Position sensors: INPUT_PULLUP, LOW when detecting.
+//     fully open/closed is confirmed when top/mid/bot are all in a particular combination.
+//   Motor sensors: INPUT_PULLUP, LOW while running (H→L drive starts, L→H stops).
+// Running level of the motor direction sensors (inherited from the original: running = LOW)
+//   ⚠️ the position sensors (top/mid/bot) do not use this macro. They are judged
+//      directly as LOW/HIGH in classifyStopped():
+//        all 3 LOW = fully open, all 3 HIGH = fully closed.
+#define DOOR_SENSOR_ACTIVE   LOW      // motor sensor running level
 
-// [릴레이 펄스]
-#define RELAY_PULSE_MS       200      // 트리거 펄스 폭 (원본 계승)
+// [Relay pulse]
+#define RELAY_PULSE_MS       200      // trigger pulse width (inherited from the original)
 
-// [환기 모드]
-//   문을 1/3(bottom 센서)까지만 열고 멈추는 모드. 웹 콘솔에서 수동 실행.
-//   OPEN 펄스 후 bottom LOW 를 폴링으로 감시하다가, 감지 즉시 CLOSE 펄스로
-//   정지시킨다(이동 중 반대버튼=정지). 아래는 감시 타임아웃/폴 간격.
-#define VENT_POLL_MS         20       // bottom 센서 감시 폴 간격
-#define VENT_TIMEOUT_MS      15000    // 이 시간 내 1/3 도달 못하면 포기(로그만)
-#define VENT_SETTLE_MS       600      // CLOSE 펄스 후 최종 상태 확정 대기
+// [Vent mode]
+//   A mode that opens the door only up to 1/3 (bottom sensor) and stops. Run manually from the web console.
+//   After the OPEN pulse it polls for bottom LOW and, as soon as it is detected, stops the door with
+//   a CLOSE pulse (opposite button while moving = stop). Below are the watch timeout/poll interval.
+#define VENT_POLL_MS         20       // bottom sensor watch poll interval
+#define VENT_TIMEOUT_MS      15000    // give up if 1/3 is not reached within this time (log only)
+#define VENT_SETTLE_MS       600      // wait for the final state to settle after the CLOSE pulse
 
 // ---------------------------------------------------------------------
-// [채터링 방지 — 상시 안정화 읽기]  (노이즈 많은 환경 대응)
-//   위치센서와 모터센서 모두, 엣지 순간만이 아니라 "매 판정마다" N회 연속
-//   동일 값이어야 확정한다. 값이 흔들리면 카운터를 리셋하고 재시도하므로,
-//   유지시간 미만의 스파이크(접점 바운싱, 모터 정지 시 역기전력 등)는
-//   자동으로 걸러진다.
+// [Chatter prevention — continuous debounced reads]  (for noisy environments)
+//   For both position and motor sensors, a value is confirmed only when it is the same N times
+//   in a row "at every judgement", not just at the edge instant. If the value wavers the counter
+//   resets and it retries, so spikes shorter than the hold time (contact bounce, back-EMF when the
+//   motor stops etc.) are filtered out automatically.
 //
-//   유지시간 = STABLE_SAMPLES × STABLE_INTERVAL
-//     위치센서 : 40 × 5ms = 200ms
-//     모터센서 : 20 × 10ms = 200ms  (엣지 검출 겸용, 폴 주기와 정합)
+//   hold time = STABLE_SAMPLES × STABLE_INTERVAL
+//     position sensors : 40 × 5ms = 200ms
+//     motor sensors    : 20 × 10ms = 200ms  (also used for edge detection, matches the poll period)
 // ---------------------------------------------------------------------
 
-// 위치 센서 (top/mid/bot) — 200ms 안정화
-#define POS_STABLE_SAMPLES   40       // 40 × 5ms = 200ms 유지 확인
-#define POS_STABLE_INTERVAL  5        // 샘플 간격 (ms)
+// Position sensors (top/mid/bot) — 200ms debounce
+#define POS_STABLE_SAMPLES   40       // confirm holding for 40 × 5ms = 200ms
+#define POS_STABLE_INTERVAL  5        // sample interval (ms)
 
-// 모터 방향 센서 (fwd/rvs) — 200ms 안정화 (상시 방식)
-//   정지 시점 역방향 전류 스파이크가 200ms 미만이면 무시된다.
-#define MOTOR_STABLE_SAMPLES 20       // 20 × 10ms = 200ms 유지 확인
-#define MOTOR_STABLE_INTERVAL 10      // 샘플 간격 (ms)
+// Motor direction sensors (fwd/rvs) — 200ms debounce (continuous method)
+//   a reverse-current spike at stop shorter than 200ms is ignored.
+#define MOTOR_STABLE_SAMPLES 20       // confirm holding for 20 × 10ms = 200ms
+#define MOTOR_STABLE_INTERVAL 10      // sample interval (ms)
 
-// [정지 직후 반대방향 마스킹]
-//   한쪽 모터가 정지(ACTIVE→INACTIVE)한 직후 이 시간 동안은 반대방향
-//   센서의 새 ACTIVE 를 무시한다. 정지 순간 유도되는 역전류가 반대 채널을
-//   순간 트리거해 "즉시 반대방향 구동"으로 오인하는 것을 막는다.
-#define MOTOR_REVERSE_MASK_MS  400    // 정지 후 반대방향 무시 구간
+// [Reverse-direction masking right after a stop]
+//   For this time right after one motor stops (ACTIVE→INACTIVE), a new ACTIVE on the
+//   opposite-direction sensor is ignored. This prevents the reverse current induced at the moment
+//   of stopping from triggering the opposite channel and being mistaken for "immediate reverse drive".
+#define MOTOR_REVERSE_MASK_MS  400    // window ignoring the opposite direction after a stop
 
-// [도어 이동 타임아웃 — 참고/진단용]
-//   물리 센서로 완결을 판정하므로 필수는 아니나, 이동이 이 시간을 넘기면
-//   경고 로그를 남긴다. (원본 DOOR_OPEN/CLOSE_MAX_WAIT_SEC 계승)
+// [Door travel timeout — for reference/diagnosis]
+//   Completion is judged by the physical sensors, so it is not essential, but a warning is
+//   logged if a movement exceeds this time. (inherits the original DOOR_OPEN/CLOSE_MAX_WAIT_SEC)
 #define DOOR_OPEN_MAX_WAIT_SEC   20
 #define DOOR_CLOSE_MAX_WAIT_SEC  26
 
-// [센서 태스크 폴링]
-#define DOOR_POLL_MS         10       // 모터/위치 센서 폴링 간격
+// [Sensor task polling]
+#define DOOR_POLL_MS         10       // motor/position sensor polling interval
 
-// [방해물(Obstruction) 감지]
-//   GPIO42 에 물리 센서(LOW=감지)를 연결. HomeKit ObstructionDetected 연동은
-//   런타임 설정 obst_enabled 로 켜고 끈다. 기본 OFF(항상 0 보고).
-//   설정 ON 이면 42번 핀을 디바운스해서 감지 시 ObstructionDetected=1 보고.
-#define OBST_SENSOR_ACTIVE   LOW       // 감지 레벨 (LOW=방해물 있음)
-#define OBST_STABLE_SAMPLES  10        // 10 × 10ms = 100ms 안정화
-#define OBST_STABLE_INTERVAL 10        // 샘플 간격 (ms)
-#define OBST_DEFAULT_ENABLED false     // 기본값: HomeKit 연동 OFF
+// [Obstruction detection]
+//   A physical sensor (LOW=detected) is connected to GPIO42. The HomeKit ObstructionDetected link is
+//   switched on and off with the run-time setting obst_enabled. Default OFF (always reports 0).
+//   With the setting ON, pin 42 is debounced and ObstructionDetected=1 is reported when detected.
+#define OBST_SENSOR_ACTIVE   LOW       // detection level (LOW=obstruction present)
+#define OBST_STABLE_SAMPLES  10        // 10 × 10ms = 100ms debounce
+#define OBST_STABLE_INTERVAL 10        // sample interval (ms)
+#define OBST_DEFAULT_ENABLED false     // default: HomeKit link OFF
 
 // =====================================================================
-// 버튼 타이밍 (계승)
+// Button timing (inherited)
 // =====================================================================
 #define BTN_DEBOUNCE_MS      50
-#define BTN_LONG_PRESS_MS    5000     // 5초 = WiFi 자격증명 초기화
-#define BTN_FACTORY_PRESS_MS 10000    // 10초 = 공장 초기화
+#define BTN_LONG_PRESS_MS    5000     // 5 s = reset Wi-Fi credentials
+#define BTN_FACTORY_PRESS_MS 10000    // 10 s = factory reset
 
 // =====================================================================
-// 시간대 / 로그 (계승)
+// Time zone / log (inherited)
 // =====================================================================
 #define DEFAULT_GMT_OFFSET_SEC  32400   // KST (UTC+9)
 
@@ -225,7 +225,7 @@ enum LogLevel : uint8_t {
 #define RING_LOG_SIZE      256
 
 // =====================================================================
-// 트리거 출처 (로그 포맷)
+// Trigger source (log format)
 // =====================================================================
 enum TriggerSource : uint8_t {
   SRC_HOMEKIT    = 0,
@@ -239,13 +239,13 @@ enum TriggerSource : uint8_t {
 const char* triggerSourceName(TriggerSource s);
 
 // =====================================================================
-// NVS 키
+// NVS keys
 // =====================================================================
-//   이전 프로젝트와 NVS 네임스페이스를 분리('gd_cfg')해 구 설정값이
-//   오독되지 않게 한다.
+//   The NVS namespace is separated from the previous project ('gd_cfg') so that old settings
+//   are not misread.
 #define NVS_NS_CFG   "gd_cfg"
 
-// 시스템 공통 (계승)
+// System common (inherited)
 #define NVS_KEY_GMT_OFFSET     "gmt_off_sec"
 #define NVS_KEY_LOG_LEVEL      "log_level"
 #define NVS_KEY_HS_LOG_LEVEL   "hs_log_level"
@@ -260,7 +260,7 @@ const char* triggerSourceName(TriggerSource s);
 #define NVS_KEY_TX_POWER       "tx_power"
 #define NVS_KEY_AP_CHANNEL     "ap_channel"
 
-// 메일 (계승)
+// Mail (inherited)
 #define NVS_KEY_MAIL_ENABLED   "mail_en"
 #define NVS_KEY_MAIL_FROM      "mail_from"
 #define NVS_KEY_MAIL_PASS      "mail_pass"
@@ -268,32 +268,32 @@ const char* triggerSourceName(TriggerSource s);
 #define NVS_KEY_MAIL_EVT_MASK  "mail_evt_msk"
 
 // =====================================================================
-// LED / AP (계승)
+// LED / AP (inherited)
 // =====================================================================
 #define DEFAULT_LED_BRIGHTNESS  80
 
 // =====================================================================
-// WiFi TX 파워 / 채널 (Super Mini 안테나 이슈 대응) — 계승
+// Wi-Fi TX power / channel (handling the Super Mini antenna issue) — inherited
 // =====================================================================
-#define DEFAULT_TX_POWER     0      // 0 = 칩 기본(최대 파워) 유지. Super Mini 등
-                                    // 안테나 약한 보드에서 반사전력이 문제면 44(11dBm)
-                                    // 등으로 낮춘다. DevKitC 등 정상 보드는 0 권장.
+#define DEFAULT_TX_POWER     0      // 0 = keep the chip default (max power). On boards with weak
+                                    // antennas such as the Super Mini, if reflected power is a problem,
+                                    // lower it to 44 (11dBm) etc. 0 recommended for normal boards such as DevKitC.
 
-// [WiFi 로밍 — 메시 환경]
-//   로밍은 HomeSpan 의 enableWiFiRescan(FABLE_GarageDoor.ino setup) 이 담당한다.
-//   초기 연결 시 강한 AP 선택은 setupStation 의 setScanMethod+setSortMethod 가,
-//   연결 후 주기적 재스캔/전환은 enableWiFiRescan(1,60,9) 가 처리한다.
-//   (예전의 자체 loop 로밍 상수 ROAM_* 는 중복이라 제거됨.)
-#define DEFAULT_AP_CHANNEL   1      // 1~13 (권장 1/6/11)
+// [Wi-Fi roaming — mesh environments]
+//   Roaming is handled by HomeSpan's enableWiFiRescan (FABLE_GarageDoor.ino setup).
+//   Choosing a strong AP at the initial connection is done by setScanMethod+setSortMethod in setupStation,
+//   and periodic rescans/switching after connecting by enableWiFiRescan(1,60,9).
+//   (the old ROAM_* constants for our own loop roaming were duplicates and were removed.)
+#define DEFAULT_AP_CHANNEL   1      // 1~13 (1/6/11 recommended)
 
-#define AP_SSID_PREFIX       "GarageDoor-"      // 뒤에 MAC 6자리 자동 추가
-#define AP_PASSWORD          ""                 // 빈 문자열 = 오픈 AP
+#define AP_SSID_PREFIX       "GarageDoor-"      // 6 MAC digits appended automatically
+#define AP_PASSWORD          ""                 // empty string = open AP
 #define AP_IP_ADDR           "192.168.4.1"
-#define AP_TIMEOUT_MS        (10UL * 60UL * 1000UL)  // 10분 무활동 시 재부팅
+#define AP_TIMEOUT_MS        (10UL * 60UL * 1000UL)  // reboot after 10 min of inactivity
 
 // =====================================================================
-// Settings 클래스 - NVS 영속 설정값 관리 (시스템 공통만)
-//   도어 타이밍/센서 파라미터는 빌드타임 #define 로 고정한다(원본과 동일).
+// Settings class - manages NVS-persisted settings (system common only)
+//   Door timing/sensor parameters are fixed as build-time #defines (same as the original).
 // =====================================================================
 class Settings {
 public:
@@ -318,14 +318,14 @@ public:
   uint8_t  mailEventMask()const { return _mailEvtMask; }
   const String& mailLastIp() const { return _mailLastIp; }
 
-  // setters (변경 감지 write)
+  // setters (change-detecting write)
   bool setGmtOffsetSec(int32_t v);
   bool setLogLevel(uint8_t v);
   bool setHsLogLevel(uint8_t v);
   bool setLedBrightness(uint8_t v);
   bool setObstEnabled(bool v);
-  bool setTxPower(int32_t v);        // wifi_power_t 정수값 (유효값으로 스냅)
-  bool setApChannel(uint8_t v);      // 1~13 (재부팅 후 적용)
+  bool setTxPower(int32_t v);        // wifi_power_t integer value (snapped to a valid value)
+  bool setApChannel(uint8_t v);      // 1~13 (applied after reboot)
   bool setWebUser(const String& v);
   bool setWebPass(const String& v);
   bool setSetupCode(const String& v);

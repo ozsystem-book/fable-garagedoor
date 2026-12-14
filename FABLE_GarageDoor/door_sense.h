@@ -1,33 +1,33 @@
 // =============================================================================
 // door_sense.h
-//   위치센서(top/mid/bot) + 모터방향센서(fwd/rvs) 기반 차고문 상태 추종
+//   Garage door state tracking from position sensors (top/mid/bot) + motor direction sensors (fwd/rvs)
 //
-//   [상태 정의 — HomeKit GarageDoorOpener CurrentDoorState 와 1:1]
-//     ST_OPEN     (0) 완전 개방
-//     ST_CLOSED   (1) 완전 폐쇄
-//     ST_OPENING  (2) 열리는 중
-//     ST_CLOSING  (3) 닫히는 중
-//     ST_STOPPED  (4) 중간 정지 (개방/폐쇄 어느 끝점도 아님)
+//   [State definitions — 1:1 with HomeKit GarageDoorOpener CurrentDoorState]
+//     ST_OPEN     (0) fully open
+//     ST_CLOSED   (1) fully closed
+//     ST_OPENING  (2) opening
+//     ST_CLOSING  (3) closing
+//     ST_STOPPED  (4) stopped mid-way (at neither the open nor the closed end)
 //
-//   [판정 원리 — 원본 EspHap_GarageDoor 계승]
-//     모터 방향 센서의 엣지로 이동 시작/정지를 검출한다.
-//       fwd LOW  → 닫히는 중(CLOSING)
-//       rvs LOW  → 열리는 중(OPENING)
-//       둘 다 HIGH(정지) → 위치센서 top/mid/bot 조합으로 끝점 판정:
-//         전부 감지     → 완전 폐쇄(CLOSED)
-//         전부 비감지   → 완전 개방(OPEN)
-//         그 외         → 중간 정지(STOPPED)
+//   [Judgement principle — inherited from the original EspHap_GarageDoor]
+//     Movement start/stop is detected from the edges of the motor direction sensors.
+//       fwd LOW  → closing (CLOSING)
+//       rvs LOW  → opening (OPENING)
+//       both HIGH (stopped) → end point judged from the top/mid/bot position sensor combination:
+//         all detecting   → fully closed (CLOSED)
+//         none detecting  → fully open (OPEN)
+//         anything else   → stopped mid-way (STOPPED)
 //
-//   [채터링 방지]
-//     - 모터 엣지: MOTOR_CHAT_MAX × interval 동안 유지 확인 후 확정
-//     - 위치센서: 정지 순간 stable_read 로 samples 회 연속 동일할 때만 확정
-//       → 접점 바운싱에 의한 STOPPED 오판 제거 (원본 버그 수정 계승)
+//   [Chatter prevention]
+//     - motor edge: confirmed after holding for MOTOR_CHAT_MAX × interval
+//     - position sensors: at the moment of stopping, confirmed only when stable_read gives the same value samples times in a row
+//       → removes false STOPPED judgements caused by contact bounce (inherits the original bug fix)
 //
-//   [별도 태스크]
-//     센서 폴링·판정은 FreeRTOS 태스크에서 수행 → 메인 loop / HomeSpan poll 과 독립.
-//     상태 변화 시 등록된 콜백을 호출한다(HomeKit 서비스 갱신용).
+//   [Separate task]
+//     sensor polling and judgement run in a FreeRTOS task → independent of the main loop / HomeSpan poll.
+//     On a state change the registered callback is called (for updating the HomeKit service).
 //
-//   (ParkGuard distance_sense.h 의 인터페이스 형태를 계승 — 감지 백엔드만 교체)
+//   (inherits the interface shape of ParkGuard distance_sense.h — only the sensing backend is replaced)
 // =============================================================================
 #pragma once
 
@@ -35,7 +35,7 @@
 
 class DoorSense {
 public:
-  // HomeKit CurrentDoorState 값과 동일하게 맞춘 enum
+  // enum aligned with the HomeKit CurrentDoorState values
   enum State : uint8_t {
     ST_OPEN     = 0,
     ST_CLOSED   = 1,
@@ -45,46 +45,46 @@ public:
     ST_UNKNOWN  = 255
   };
 
-  // 상태 변화 콜백 - (이전 상태, 새 상태)
+  // state change callback - (previous state, new state)
   typedef void (*ChangeCallback)(State prev, State now);
 
-  // 측정 태스크 시작. setup()에서 한 번 호출
+  // start the measurement task. Call once from setup()
   static void begin();
 
-  // GPIO 풀업/방향만 즉시 설정 (setup 최상단에서 먼저 호출 권장).
-  //   부팅 직후 입력핀 부유 구간을 없애기 위해 begin()보다 앞서 부른다.
-  //   중복 호출은 무해(idempotent).
+  // Set only the GPIO pull-up/direction at once (recommended first, at the very top of setup).
+  //   Called before begin() to remove the floating period of the input pins right after boot.
+  //   Calling it twice is harmless (idempotent).
   static void initPins();
 
-  // 상태 변화 콜백 등록
+  // register the state change callback
   static void onChange(ChangeCallback cb);
 
-  // === 현재 값 조회 ===
-  static State    state();               // 확정된 현재 상태
-  static bool     isMoving();            // OPENING/CLOSING 여부
-  static uint32_t transitions();         // 누적 상태 전환 횟수
-  static uint8_t  openPercent();         // 열린 정도 0/33/66/100 (%)
-  static bool     isVentPosition();      // 정확히 1/3(top=L, mid=H, bot=H)인가
-  static bool     obstructionDetected(); // 방해물 센서(GPIO42) 안정화 판정 (true=감지)
-  static int      obstRaw();             // 원시값 (LOW=감지, 진단용)
+  // === Current value queries ===
+  static State    state();               // confirmed current state
+  static bool     isMoving();            // whether OPENING/CLOSING
+  static uint32_t transitions();         // cumulative number of state transitions
+  static uint8_t  openPercent();         // how far open 0/33/66/100 (%)
+  static bool     isVentPosition();      // exactly 1/3 (top=L, mid=H, bot=H)?
+  static bool     obstructionDetected(); // debounced judgement of the obstruction sensor (GPIO42) (true=detected)
+  static int      obstRaw();             // raw value (LOW=detected, for diagnosis)
   static const char* stateName(State s);
 
-  // === 원시 센서값 조회 (진단/CLI) ===
-  static int  topSensor();               // LOW=감지
+  // === Raw sensor value queries (diagnosis/CLI) ===
+  static int  topSensor();               // LOW=detected
   static int  midSensor();
   static int  botSensor();
-  static int  fwdMotor();                // LOW=구동중
+  static int  fwdMotor();                // LOW=running
   static int  rvsMotor();
 
-  // 상태/센서 출력
+  // print state/sensors
   static void printStatus(Print& out);
 
 private:
   static void  taskLoop(void* arg);
-  static int   stableReadPin(uint8_t pin, int samples, int intervalMs);  // 범용 안정화 읽기
-  static int   stableReadPos(uint8_t pin);       // 위치센서 안정화 (200ms)
-  static int   stableReadMotor(uint8_t pin);     // 모터센서 안정화 (200ms)
-  static State classifyStopped();                // 정지 시 끝점 판정
-  static void  updateMotorState();               // 모터센서 상시 안정화 판정
+  static int   stableReadPin(uint8_t pin, int samples, int intervalMs);  // generic debounced read
+  static int   stableReadPos(uint8_t pin);       // position sensor debounce (200ms)
+  static int   stableReadMotor(uint8_t pin);     // motor sensor debounce (200ms)
+  static State classifyStopped();                // end-point judgement when stopped
+  static void  updateMotorState();               // continuous debounce judgement of the motor sensors
   static void  setState(State s);
 };

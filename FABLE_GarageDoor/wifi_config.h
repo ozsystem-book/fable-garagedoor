@@ -1,17 +1,17 @@
 // =============================================================================
 // wifi_config.h
-//   WiFi 자격증명 영속화 + 모드 전환 관리
-//   - NVS에서 SSID/PW 로드
-//   - 자격증명 있으면 STA 모드(HomeSpan에 위임)
-//   - 자격증명 없거나 강제 AP 요청 시 AP 모드 + Captive Portal 활성화
+//   Wi-Fi credential persistence + mode switching
+//   - load SSID/PW from NVS
+//   - with credentials: STA mode (delegated to HomeSpan)
+//   - without credentials or on a forced AP request: AP mode + Captive Portal enabled
 //
-//   [HomeSpan과의 분담]
-//     - STA 모드: HomeSpan이 직접 WiFi 관리 (homeSpan.setWifiCredentials() 사용)
-//     - AP 모드: WifiManager가 직접 AP 띄우고, HomeSpan은 begin() 호출 안 함
-//                → AP 모드 동안에는 HomeKit 서비스 비활성
-//                → Captive Portal에서 SSID/PW 저장 후 재부팅 → STA 모드로 진입
+//   [Division of work with HomeSpan]
+//     - STA mode: HomeSpan manages Wi-Fi itself (uses homeSpan.setWifiCredentials())
+//     - AP mode: WifiManager brings up the AP itself and HomeSpan's begin() is not called
+//                → the HomeKit service is inactive while in AP mode
+//                → after saving SSID/PW in the Captive Portal, reboot → enter STA mode
 //
-//   책 매핑:
+//   Book mapping:
 //     - Ch 11: WifiManager + Captive Portal
 // =============================================================================
 #pragma once
@@ -23,34 +23,34 @@ class WifiManager {
 public:
   enum Mode : uint8_t {
     MODE_UNKNOWN = 0,
-    MODE_STA     = 1,   // 일반 운영 모드
-    MODE_AP      = 2,   // 캡티브 포털 모드
+    MODE_STA     = 1,   // normal operating mode
+    MODE_AP      = 2,   // captive portal mode
   };
 
-  // NVS 자격증명 로드. begin()은 단순 로드만 하고 실제 WiFi 연결은 시작 안 함
+  // Load NVS credentials. begin() only loads; it does not start the actual Wi-Fi connection
   static void begin();
 
-  // 현재 자격증명 보유 여부 (NVS에 SSID 있는지)
+  // Whether credentials are currently held (an SSID in NVS)
   static bool hasCredentials();
 
-  // 결정된 부팅 모드 - setup()에서 분기 기준으로 사용
+  // The decided boot mode - used as the branch criterion in setup()
   static Mode resolveBootMode();
 
-  // 자격증명 저장 후 재부팅 (Captive Portal에서 호출)
+  // Save credentials, then reboot (called from the Captive Portal)
   static bool saveCredentialsAndReboot(const String& ssid, const String& pass);
 
-  // 자격증명 삭제 (factory wifi에서 호출)
+  // Delete credentials (called from factory wifi)
   static void clearCredentials();
 
-  // === AP Fallback 메커니즘 ===
-  // 자격증명은 있지만 연결이 영속적으로 실패할 때, 자격증명을 보존한 채 AP 모드로
-  // 강제 진입하기 위한 플래그. 한 번 사용되면 자동 클리어.
-  //   순서: setForceApFallback(true) → ESP.restart() → 다음 부팅의 resolveBootMode()
-  //         가 플래그 발견 → AP 모드 + 플래그 즉시 해제
+  // === AP fallback mechanism ===
+  // A flag for forcing entry into AP mode while keeping the credentials, when
+  // credentials exist but the connection keeps failing. Cleared automatically once used.
+  //   Order: setForceApFallback(true) → ESP.restart() → resolveBootMode() on the next boot
+  //          finds the flag → AP mode + the flag is cleared at once
   static bool getForceApFallback();
   static void setForceApFallback(bool v);
 
-  // 캡티브 포털에서 "기존 SSID 재시도" 버튼 - fallback 클리어 후 재부팅
+  // The captive portal's "retry the existing SSID" button - clear the fallback, then reboot
   static void retryStoredCredentials();
 
   // Getter
@@ -58,7 +58,7 @@ public:
   static const String& pass() { return _pass; }
   static Mode currentMode()  { return _mode; }
 
-  // AP 모드 시작 (CaptivePortal에서 호출)
+  // Start AP mode (called from CaptivePortal)
   static bool startAP();
 
 private:

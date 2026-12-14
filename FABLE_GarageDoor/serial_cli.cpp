@@ -1,12 +1,12 @@
 // =============================================================================
 // serial_cli.cpp
-//   CLI 명령 시스템 (FABLE GarageDoor)
-//   - 명령 입력은 Web Console 전용 (POST /api/cli)
-//   - 시스템 명령(net/log/reboot/factory/hap/wifi/wdt/time/mail)은 계승,
-//     감지/제어 명령을 차고문(도어 상태 + 릴레이 제어)용으로 교체했다.
+//   CLI command system (FABLE GarageDoor)
+//   - command input is Web Console only (POST /api/cli)
+//   - the system commands (net/log/reboot/factory/hap/wifi/wdt/time/mail) are inherited;
+//     the sensing/control commands were replaced with ones for the garage door (door state + relay control).
 //
-//   [Serial을 쓰지 않는 이유]
-//     homeSpan.poll()이 Serial을 점유하므로, CLI는 Web Console 전용.
+//   [Why Serial is not used]
+//     homeSpan.poll() occupies Serial, so the CLI is Web Console only.
 // =============================================================================
 #include "serial_cli.h"
 #include "app_config.h"
@@ -27,7 +27,7 @@
 #define MAX_ARGV  8
 
 // =====================================================================
-// 토큰화 (계승)
+// Tokenise (inherited)
 // =====================================================================
 static int tokenize(char* line, const char** argv, int maxArgv) {
   int argc = 0;
@@ -43,7 +43,7 @@ static int tokenize(char* line, const char** argv, int maxArgv) {
   return argc;
 }
 
-// 전방 선언
+// Forward declaration
 static int cli_help(int, const char**, Print&);
 static int cli_status(int, const char**, Print&);
 static int cli_door(int, const char**, Print&);
@@ -68,30 +68,30 @@ static int cli_top(int, const char**, Print&);
 
 
 // =====================================================================
-// 명령 테이블
+// Command table
 // =====================================================================
 static const CliCommand CLI_TABLE[] = {
-  {"help",    cli_help,    "명령 목록 또는 특정 명령 도움말: help [cmd]"},
-  {"status",  cli_status,  "시스템 상태 요약"},
-  {"door",    cli_door,    "도어 상태/센서 상세 표시"},
-  {"open",    cli_open,    "도어 열기"},
-  {"close",   cli_close,   "도어 닫기"},
-  {"stop",    cli_stop,    "도어 정지 (이동 중)"},
-  {"vent",    cli_vent,    "환기 모드: 1/3 열고 정지 (닫힘 상태에서만)"},
-  {"gpio",    cli_gpio,    "미사용 GPIO 스캔 (숨은 센서 찾기): gpio [reset]"},
-  {"test",    cli_test,    "하드웨어 셀프테스트: test <relay|led>"},
-  {"set",     cli_set,     "값 설정: set <key> <val>  ('get all' 참조)"},
-  {"get",     cli_get,     "값 조회: get <key|all>"},
-  {"log",     cli_log,     "로그 레벨: log <0-5>"},
-  {"reboot",  cli_reboot,  "소프트 재부팅"},
-  {"factory", cli_factory, "공장 초기화: factory <settings|all>"},
-  {"hap",     cli_hap,     "HomeKit 페어링: hap <status|unpair>"},
+  {"help",    cli_help,    "Command list or help for one command: help [cmd]"},
+  {"status",  cli_status,  "System status summary"},
+  {"door",    cli_door,    "Show door state/sensor details"},
+  {"open",    cli_open,    "Open the door"},
+  {"close",   cli_close,   "Close the door"},
+  {"stop",    cli_stop,    "Stop the door (while moving)"},
+  {"vent",    cli_vent,    "Vent mode: open 1/3 and stop (only from closed)"},
+  {"gpio",    cli_gpio,    "Unused GPIO scan (find hidden sensors): gpio [reset]"},
+  {"test",    cli_test,    "Hardware self-test: test <relay|led>"},
+  {"set",     cli_set,     "Set a value: set <key> <val>  (see 'get all')"},
+  {"get",     cli_get,     "Read a value: get <key|all>"},
+  {"log",     cli_log,     "Log level: log <0-5>"},
+  {"reboot",  cli_reboot,  "Soft reboot"},
+  {"factory", cli_factory, "Factory reset: factory <settings|all>"},
+  {"hap",     cli_hap,     "HomeKit pairing: hap <status|unpair>"},
   {"wifi",    cli_wifi,    "WiFi: wifi <status|reset|portal>"},
-  {"wdt",     cli_wdt,     "와치독: wdt <status|history>"},
-  {"time",    cli_time,    "NTP 동기화 상태와 현재 시각"},
-  {"mail",    cli_mail,    "이메일: mail <status|enable on/off|test>"},
-  {"top",     cli_top,     "태스크별 CPU 부하: top [sampleMs]"},
-  {"net",     cli_net,     "LWIP 소켓/웹서버 상태"},
+  {"wdt",     cli_wdt,     "Watchdog: wdt <status|history>"},
+  {"time",    cli_time,    "NTP sync state and current time"},
+  {"mail",    cli_mail,    "Email: mail <status|enable on/off|test>"},
+  {"top",     cli_top,     "Per-task CPU load: top [sampleMs]"},
+  {"net",     cli_net,     "LWIP socket/web server state"},
 };
 static const size_t CLI_TABLE_SIZE = sizeof(CLI_TABLE) / sizeof(CLI_TABLE[0]);
 
@@ -99,9 +99,9 @@ const CliCommand* Cli::table() { return CLI_TABLE; }
 size_t Cli::tableSize() { return CLI_TABLE_SIZE; }
 
 // =====================================================================
-// 디스패처 (계승)
+// Dispatcher (inherited)
 // =====================================================================
-void Cli::begin() { /* 명령은 Web Console에서 parseAndDispatch()로 진입 */ }
+void Cli::begin() { /* commands enter through parseAndDispatch() from the Web Console */ }
 
 int Cli::dispatch(int argc, const char** argv, Print& out) {
   if (argc == 0) return -1;
@@ -124,17 +124,17 @@ int Cli::parseAndDispatch(const char* line, Print& out) {
   return dispatch(argc, argv, out);
 }
 
-// 시리얼 입력으로 CLI 명령 처리 (AP 모드 전용 — STA 에선 Serial=HomeSpan).
-//   메인 loop 의 AP 분기에서만 호출된다. 한 줄(개행) 단위로 파싱해 실행하고
-//   결과를 Serial 로 출력한다. 라인 버퍼는 정적으로 유지.
+// Handle CLI commands from serial input (AP mode only — in STA, Serial = HomeSpan).
+//   Called only from the AP branch of the main loop. Parses and runs one line (newline) at a
+//   time and prints the result to Serial. The line buffer is kept static.
 void Cli::handleSerial() {
   static char   buf[160];
   static size_t len = 0;
 
   while (Serial.available()) {
     char c = (char)Serial.read();
-    if (c == '\r') continue;               // CR 무시
-    if (c == '\n') {                       // 라인 완성 → 실행
+    if (c == '\r') continue;               // ignore CR
+    if (c == '\n') {                       // line complete → run it
       buf[len] = '\0';
       if (len > 0) {
         Serial.printf("\r\n> %s\r\n", buf);
@@ -145,7 +145,7 @@ void Cli::handleSerial() {
     } else if (len < sizeof(buf) - 1) {
       buf[len++] = c;
     } else {
-      // 오버플로 방지: 버퍼 넘치면 라인 폐기
+      // overflow prevention: discard the line if the buffer overflows
       len = 0;
       Serial.println("\r\n[CLI] line too long, discarded");
     }
@@ -166,13 +166,13 @@ static int cli_help(int argc, const char** argv, Print& out) {
     out.printf("Unknown command: %s\r\n", argv[1]);
     return -1;
   }
-  out.println("사용 가능한 명령:");
+  out.println("Available commands:");
   for (size_t i = 0; i < CLI_TABLE_SIZE; ++i)
     out.printf("  %-8s  %s\r\n", CLI_TABLE[i].cmd, CLI_TABLE[i].help);
   out.println();
-  out.println("도어 제어 예시 (Web Console에서 실행):");
-  out.println("  open / close / stop  — 도어 열기/닫기/정지");
-  out.println("  door                 — 위치·모터 센서 및 현재 상태 확인");
+  out.println("Door control examples (run from the Web Console):");
+  out.println("  open / close / stop  — open/close/stop the door");
+  out.println("  door                 — check the position/motor sensors and current state");
   return 0;
 }
 
@@ -181,26 +181,26 @@ static int cli_help(int argc, const char** argv, Print& out) {
 // =====================================================================
 static int cli_status(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
-  out.println("========== GarageDoor 상태 ==========");
+  out.println("========== GarageDoor status ==========");
   out.printf("  FW        : %s (%s)\r\n", FW_VERSION, FW_BUILD_DATE);
-  out.printf("  WiFi      : %s", (WiFi.status() == WL_CONNECTED) ? "연결됨" : "끊김");
+  out.printf("  WiFi      : %s", (WiFi.status() == WL_CONNECTED) ? "connected" : "disconnected");
   if (WiFi.status() == WL_CONNECTED)
     out.printf("  IP=%s RSSI=%d", WiFi.localIP().toString().c_str(), WiFi.RSSI());
   out.println();
-  out.printf("  도어 상태 : %s\r\n", DoorSense::stateName(DoorSense::state()));
-  out.printf("  이동 중   : %s\r\n", DoorSense::isMoving() ? "예" : "아니오");
-  out.printf("  위치센서  : top=%d mid=%d bot=%d (LOW=감지)\r\n",
+  out.printf("  Door state: %s\r\n", DoorSense::stateName(DoorSense::state()));
+  out.printf("  Moving    : %s\r\n", DoorSense::isMoving() ? "yes" : "no");
+  out.printf("  Position  : top=%d mid=%d bot=%d (LOW=detected)\r\n",
              DoorSense::topSensor(), DoorSense::midSensor(), DoorSense::botSensor());
-  out.printf("  모터센서  : fwd=%d rvs=%d (LOW=구동중)\r\n",
+  out.printf("  Motor     : fwd=%d rvs=%d (LOW=running)\r\n",
              DoorSense::fwdMotor(), DoorSense::rvsMotor());
-  out.printf("  전환 횟수 : %u\r\n", (unsigned)DoorSense::transitions());
-  out.printf("  방해물    : 미사용(항상 없음)\r\n");
-  out.printf("  힙        : %u bytes free\r\n", (unsigned)ESP.getFreeHeap());
+  out.printf("  Transits  : %u\r\n", (unsigned)DoorSense::transitions());
+  out.printf("  Obstacle  : unused (always none)\r\n");
+  out.printf("  Heap      : %u bytes free\r\n", (unsigned)ESP.getFreeHeap());
   return 0;
 }
 
 // =====================================================================
-// door — 도어 센서/상태 상세
+// door — door sensor/state details
 // =====================================================================
 static int cli_door(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
@@ -209,26 +209,26 @@ static int cli_door(int argc, const char** argv, Print& out) {
 }
 
 // =====================================================================
-// open / close / stop — 도어 제어
+// open / close / stop — door control
 // =====================================================================
 static int cli_open(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
   bool acted = DoorControl::driveTo(DoorSense::ST_OPEN);
-  out.println(acted ? "OK: 열기 명령 전송" : "무시됨 (이미 열림/이동중 처리)");
+  out.println(acted ? "OK: open command sent" : "ignored (already open / handled as moving)");
   return 0;
 }
 
 static int cli_close(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
   bool acted = DoorControl::driveTo(DoorSense::ST_CLOSED);
-  out.println(acted ? "OK: 닫기 명령 전송" : "무시됨 (이미 닫힘/이동중 처리)");
+  out.println(acted ? "OK: close command sent" : "ignored (already closed / handled as moving)");
   return 0;
 }
 
 static int cli_stop(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
   DoorControl::stop();
-  out.println("OK: 정지 명령 전송");
+  out.println("OK: stop command sent");
   return 0;
 }
 
@@ -236,17 +236,17 @@ static int cli_vent(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
   bool started = DoorControl::startVentMode();
   if (started) {
-    out.println("OK: 환기 모드 시작 (1/3 열고 정지 — 진행은 로그 확인)");
+    out.println("OK: vent mode started (open 1/3 and stop — check the log for progress)");
     return 0;
   }
-  out.println("거부됨: 문이 닫힘(CLOSED) 상태여야 하고, 진행 중이 아니어야 함");
+  out.println("Refused: the door must be CLOSED and vent mode must not be in progress");
   return -1;
 }
 
 static int cli_gpio(int argc, const char** argv, Print& out) {
   if (argc >= 2 && strcasecmp(argv[1], "reset") == 0) {
     GpioScan::resetCounters();
-    out.println("OK: GPIO 스캔 카운터 초기화");
+    out.println("OK: GPIO scan counters reset");
     return 0;
   }
   GpioScan::printStatus(out);
@@ -255,23 +255,23 @@ static int cli_gpio(int argc, const char** argv, Print& out) {
 
 
 // =====================================================================
-// test — 하드웨어 셀프테스트
+// test — hardware self-test
 // =====================================================================
 static int cli_test(int argc, const char** argv, Print& out) {
   if (argc < 2) { out.println("Usage: test <relay|led>"); return -1; }
   if (strcmp(argv[1], "relay") == 0) {
-    // 릴레이 배선 확인: OPEN 전용핀 → CLOSE 전용핀 각 1회 펄스.
-    // ⚠️ 실제 모터가 물려 있으면 도어가 움직입니다. 안전 확인 후 실행하세요.
-    out.println("릴레이 테스트: OPEN 펄스 → 1초 후 CLOSE 펄스");
-    out.println("⚠️ 모터 연결 시 도어가 실제로 움직입니다!");
+    // check the relay wiring: one pulse each on the OPEN pin → CLOSE pin.
+    // ⚠️ if a real motor is attached, the door will move. Run it only after checking it is safe.
+    out.println("Relay test: OPEN pulse → CLOSE pulse 1 s later");
+    out.println("⚠️ With a motor connected the door really moves!");
     DoorControl::driveTo(DoorSense::ST_OPEN);
     delay(1000);
     DoorControl::driveTo(DoorSense::ST_CLOSED);
-    out.println("OK (펄스 전송 완료)");
+    out.println("OK (pulses sent)");
     return 0;
   }
   if (strcmp(argv[1], "led") == 0) {
-    out.println("온보드 LED 테스트: 도어 상태별 색 순환");
+    out.println("On-board LED test: cycling through the door-state colours");
     LedManager::setState(LedManager::STATE_DOOR_OPEN);    delay(1000);
     LedManager::setState(LedManager::STATE_DOOR_CLOSED);  delay(1000);
     LedManager::setState(LedManager::STATE_DOOR_MOVING);  delay(1000);
@@ -285,14 +285,14 @@ static int cli_test(int argc, const char** argv, Print& out) {
 }
 
 // =====================================================================
-// set / get — 시스템 설정 (감지 키는 warn/stop/full/zero)
+// set / get — system settings (sensing keys are warn/stop/full/zero)
 // =====================================================================
 static int cli_set(int argc, const char** argv, Print& out) {
   if (argc < 3) {
     out.println("Usage: set <key> <value>");
     out.println("  keys: log_level hs_log led_bright gmt_off web_user web_pass setup_code");
-    out.println("        tx_power ap_channel  (Super Mini WiFi 안정화)");
-    out.println("        obst_enabled on/off  (방해물 HomeKit 연동, GPIO42)");
+    out.println("        tx_power ap_channel  (Super Mini Wi-Fi stabilisation)");
+    out.println("        obst_enabled on/off  (obstruction HomeKit link, GPIO42)");
     return -1;
   }
   const char* k = argv[1];
@@ -313,7 +313,7 @@ static int cli_set(int argc, const char** argv, Print& out) {
     out.println("OK"); return 0;
   }
   if (strcmp(k, "tx_power") == 0) {
-    // Super Mini 안테나 대응. 유효값으로 스냅 후 즉시 적용.
+    // Super Mini antenna handling. Snap to a valid value, then apply at once.
     settings.setTxPower(atol(v));
     WiFi.setTxPower((wifi_power_t)settings.txPower());
     out.printf("OK: tx_power=%d (now=%d)\r\n",
@@ -343,8 +343,8 @@ static int cli_set(int argc, const char** argv, Print& out) {
     bool off = (strcmp(v, "off") == 0 || strcmp(v, "0") == 0 || strcmp(v, "false") == 0);
     if (!on && !off) { out.println("ERR: on|off"); return -1; }
     settings.setObstEnabled(on);
-    out.printf("OK: obst_enabled=%s (방해물 HomeKit 연동 %s)\r\n",
-               on ? "on" : "off", on ? "적용" : "미적용");
+    out.printf("OK: obst_enabled=%s (obstruction HomeKit link %s)\r\n",
+               on ? "on" : "off", on ? "applied" : "not applied");
     return 0;
   }
   if (strcmp(k, "setup_code") == 0) {
@@ -366,7 +366,7 @@ static int cli_get(int argc, const char** argv, Print& out) {
   if (all || strcmp(k, "led_bright") == 0)
     out.printf("led_bright = %u\r\n", (unsigned)settings.ledBrightness());
   if (all || strcmp(k, "tx_power") == 0)
-    out.printf("tx_power   = %d (0=max; Super Mini 44 권장)\r\n", (int)settings.txPower());
+    out.printf("tx_power   = %d (0=max; 44 recommended for Super Mini)\r\n", (int)settings.txPower());
   if (all || strcmp(k, "ap_channel") == 0)
     out.printf("ap_channel = %u\r\n", (unsigned)settings.apChannel());
   if (all || strcmp(k, "gmt_off") == 0)
@@ -374,22 +374,22 @@ static int cli_get(int argc, const char** argv, Print& out) {
   if (all || strcmp(k, "web_user") == 0)
     out.printf("web_user   = %s\r\n", settings.webUser().c_str());
   if (all || strcmp(k, "obst_enabled") == 0)
-    out.printf("obst_enabled = %s (방해물 GPIO%d, 현재 raw=%s)\r\n",
+    out.printf("obst_enabled = %s (obstruction GPIO%d, current raw=%s)\r\n",
                settings.obstEnabled() ? "on" : "off",
                PIN_OBSTRUCTION,
-               DoorSense::obstRaw() == LOW ? "LOW(감지)" : "HIGH");
+               DoorSense::obstRaw() == LOW ? "LOW(detected)" : "HIGH");
   if (all || strcmp(k, "setup_code") == 0)
     out.printf("setup_code = %s\r\n", settings.setupCode().c_str());
   return 0;
 }
 
 // =====================================================================
-// top (계승 - Perf 기반, 감지참조 제거 버전)
+// top (inherited - Perf based, version without sensing references)
 // =====================================================================
 static int cli_top(int argc, const char** argv, Print& out) {
   uint16_t ms = (argc >= 2) ? (uint16_t)atol(argv[1]) : 1000;
   Perf::printTop(out, ms);
-  out.printf("DoorSense: 상태 %s, 전환 %u회\r\n",
+  out.printf("DoorSense: state %s, %u transitions\r\n",
              DoorSense::stateName(DoorSense::state()),
              (unsigned)DoorSense::transitions());
   return 0;
@@ -397,7 +397,7 @@ static int cli_top(int argc, const char** argv, Print& out) {
 
 
 // =====================================================================
-// 계승 명령 (GarageDoor 시스템 명령 그대로)
+// Inherited commands (the GarageDoor system commands as they are)
 // =====================================================================
 static int cli_net(int argc, const char** argv, Print& out) {
   (void)argc; (void)argv;
@@ -447,13 +447,13 @@ static int cli_factory(int argc, const char** argv, Print& out) {
     return 0;
   }
   if (strcmp(argv[1], "all") == 0) {
-    // NVS 작업을 단계별로 수행 - 각 단계 사이에 flush 대기 필요
+    // perform the NVS operations step by step - a flush wait is needed between steps
     settings.resetToDefaults();
     delay(500);
-    WifiManager::clearCredentials();      // WiFi 자격증명도 삭제 → 재부팅 시 AP 모드 진입
+    WifiManager::clearCredentials();      // also delete the Wi-Fi credentials → enter AP mode after the reboot
     delay(500);
-    homeSpan.processSerialCommand("X");   // HomeSpan: 페어링 + 자격증명 삭제 (대규모 NVS)
-    delay(1500);                          // HomeSpan NVS 작업 완료 대기
+    homeSpan.processSerialCommand("X");   // HomeSpan: delete pairing + credentials (large NVS job)
+    delay(1500);                          // wait for HomeSpan's NVS work to finish
     out.println("OK: full factory reset, rebooting...");
     out.flush();
     Watchdog::requestReboot(Watchdog::REASON_FACTORY);
@@ -467,14 +467,14 @@ static int cli_factory(int argc, const char** argv, Print& out) {
 
 static int cli_hap(int argc, const char** argv, Print& out) {
   if (argc < 2 || strcmp(argv[1], "status") == 0) {
-    // HomeSpan 'i' 명령 = info 출력. 시리얼로만 가능하므로 안내만
+    // HomeSpan 'i' command = print info. It only works over serial, so just give guidance
     out.println("Tip: type 'i' directly in HomeSpan CLI prompt for full pairing info");
     out.printf("Setup code: %s\r\n", settings.setupCode().c_str());
     return 0;
   }
   if (strcmp(argv[1], "unpair") == 0) {
     homeSpan.processSerialCommand("X");
-    delay(1500);                          // HomeSpan NVS 작업 완료 대기 (대규모)
+    delay(1500);                          // wait for HomeSpan's NVS work to finish (large)
     out.println("OK: all controllers unpaired, rebooting...");
     out.flush();
     ESP.restart();
@@ -509,36 +509,36 @@ static int cli_wifi(int argc, const char** argv, Print& out) {
   }
 
   // -------------------------------------------------------------------
-  // wifi reset : WiFi 자격증명 삭제 후 재부팅 → captive portal 진입
+  // wifi reset : delete the Wi-Fi credentials, then reboot → enter the captive portal
   // -------------------------------------------------------------------
-  // 라우터 PW가 변경되었거나 새 라우터로 이사한 경우 사용. 페어링 정보와
-  // settings는 보존되므로 새 SSID/PW만 입력하면 즉시 정상 동작.
+  // Use it when the router PW changed or you moved to a new router. Pairing data and
+  // settings are kept, so it works at once after entering just the new SSID/PW.
   //
-  // [NVS flush 대기 800ms]
-  //   clearCredentials()는 우리 namespace에서 SSID/PW 두 키를 remove.
-  //   단일 namespace의 remove × 2 작업의 page rotation 완료에 800ms 충분.
+  // [NVS flush wait 800ms]
+  //   clearCredentials() removes the two SSID/PW keys in our namespace.
+  //   800ms is enough for the page rotation of 2 removes in a single namespace to complete.
   if (strcmp(sub, "reset") == 0) {
     out.println("Clearing WiFi credentials and rebooting...");
     out.flush();
     WifiManager::clearCredentials();
-    delay(800);                         // NVS flush 대기
+    delay(800);                         // NVS flush wait
     ESP.restart();
     return 0;
   }
 
   // -------------------------------------------------------------------
-  // wifi portal : 강제로 captive portal 모드 진입 (현장 디버깅용)
+  // wifi portal : force entry into captive portal mode (for on-site debugging)
   // -------------------------------------------------------------------
-  // 동작은 wifi reset과 동일. 명령 이름만 다름. 의미적 차이는:
-  //   - reset : "라우터 비밀번호가 바뀌었으니 다시 입력하겠다"
-  //   - portal: "지금 즉시 portal에 접속해서 설정을 만지고 싶다"
-  // 사용자 의도를 명확히 하기 위해 두 가지 alias 제공.
+  // The behaviour is the same as wifi reset; only the command name differs. The difference in meaning:
+  //   - reset : "the router password changed, so I will enter it again"
+  //   - portal: "I want to get into the portal right now and adjust the settings"
+  // Two aliases are provided to make the user's intent clear.
   if (strcmp(sub, "portal") == 0) {
-    // 강제로 AP 모드 진입 - 자격증명 임시 삭제 효과
+    // force AP mode - the effect of deleting the credentials temporarily
     out.println("Forcing captive portal mode (credentials cleared)...");
     out.flush();
     WifiManager::clearCredentials();
-    delay(800);                         // NVS flush 대기
+    delay(800);                         // NVS flush wait
     ESP.restart();
     return 0;
   }
@@ -586,25 +586,25 @@ static int cli_time(int argc, const char** argv, Print& out) {
     return 0;
   }
 
-  time_t utc = TimeProvider::epochNow();   // epoch(UTC) 초
+  time_t utc = TimeProvider::epochNow();   // epoch (UTC) seconds
 
-  // UTC 분해 (gmtime)
+  // split UTC (gmtime)
   struct tm gm;
   gmtime_r(&utc, &gm);
   out.printf("UTC time     : %04d-%02d-%02d %02d:%02d:%02d\r\n",
              gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday,
              gm.tm_hour, gm.tm_min, gm.tm_sec);
 
-  // 로컬 시각 (적용된 TZ 기반) - formatTimestamp 재사용
+  // local time (based on the applied TZ) - reuses formatTimestamp
   char local[24];
   TimeProvider::formatTimestamp(local, sizeof(local));
   out.printf("Local time   : %s\r\n", local);
 
-  // 동기화 후 경과
+  // time since the sync
   uint32_t syncAgo = (millis() - TimeProvider::lastSyncMs()) / 1000;
   out.printf("Last sync    : %lu sec ago\r\n", (unsigned long)syncAgo);
 
-  // 검증 힌트: UTC + offset == local 이어야 함
+  // verification hint: UTC + offset must == local
   out.println("(Local should equal UTC + GMT offset)");
   return 0;
 }
@@ -644,11 +644,11 @@ static int cli_mail(int argc, const char** argv, Print& out) {
       out.println("ERR: missing credentials");
       return -1;
     }
-    String body = "CLI 테스트 메일 - uptime ";
+    String body = "CLI test mail - uptime ";
     body += String(millis() / 1000);
-    body += "초\r\n펌웨어: " FW_VERSION "\r\n";
+    body += " s\r\nFirmware: " FW_VERSION "\r\n";
     bool ok = Notifier::send(Notifier::EVT_TEST,
-                              "[FABLE GarageDoor] CLI 테스트 메일", body);
+                              "[FABLE GarageDoor] CLI test mail", body);
     out.printf("%s: queued for delivery\r\n", ok ? "OK" : "FAIL");
     return ok ? 0 : -1;
   }

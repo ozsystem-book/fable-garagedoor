@@ -5,57 +5,57 @@
 #include "app_config.h"
 #include "app_log.h"
 #include "sys_watchdog.h"
-#include "time_provider.h"   // NTP 동기화 여부 = 인터넷 도달성 판단에 사용
+#include "time_provider.h"   // NTP sync state = used to judge internet reachability
 
 #include <WiFi.h>
-#include <ESP_Mail_Client.h>   // Mobizt ESP Mail Client (EMailSender 대체)
+#include <ESP_Mail_Client.h>   // Mobizt ESP Mail Client (replaces EMailSender)
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
 // =====================================================================
-// 상수
+// Constants
 // =====================================================================
 #define NOTIFIER_QUEUE_DEPTH       8
 #define NOTIFIER_TASK_STACK        8192
 #define NOTIFIER_TASK_PRIORITY     1
 #define NOTIFIER_TASK_CORE         0
 
-#define RATE_LIMIT_MS              (30UL * 60UL * 1000UL)   // 30분
-#define RETRY_INTERVAL_MS          30000UL                   // 30초
+#define RATE_LIMIT_MS              (30UL * 60UL * 1000UL)   // 30 min
+#define RETRY_INTERVAL_MS          30000UL                   // 30 s
 #define MAX_RETRIES                3
 
-// 인터넷 도달성 게이트 (첫 발송 전 1회)
-//   WiFi 연결(WL_CONNECTED)은 "AP에 붙음"일 뿐, DNS/라우팅/외부도달이 아직
-//   준비 안 됐을 수 있다. 이 상태에서 SMTP TLS를 시작하면 응답이 안 와
-//   send()가 소켓 타임아웃까지 태스크를 붙잡는다(락업처럼 보임).
-//   → NTP 동기화 성공을 "인터넷 실제 도달 가능"의 증거로 삼아 그 후 발송한다.
-//     (NTP가 됐다 = DNS·라우팅·외부 UDP 왕복이 모두 살아있다는 뜻)
-#define NET_READY_EXTRA_MS         2000UL                     // NTP 후 추가 안정화
-#define NET_READY_TIMEOUT_MS       (90UL * 1000UL)            // NTP 최대 대기(초과 시 그냥 시도)
+// Internet reachability gate (once, before the first send)
+//   A Wi-Fi connection (WL_CONNECTED) only means "attached to the AP"; DNS/routing/external
+//   reachability may not be ready yet. Starting SMTP TLS in that state gets no reply and
+//   send() holds the task until the socket timeout (looks like a lock-up).
+//   → a successful NTP sync is taken as proof that "the internet is really reachable", and sending happens after that.
+//     (NTP worked = DNS, routing and external UDP round trips are all alive)
+#define NET_READY_EXTRA_MS         2000UL                     // extra settling after NTP
+#define NET_READY_TIMEOUT_MS       (90UL * 1000UL)            // maximum NTP wait (try anyway if exceeded)
 #define NET_READY_POLL_MS          1000UL
 
-// HomeSpan 안정화 대기 (첫 발송 전 1회)
-//   HomeSpan 초기화 + WebConsole이 부팅 직후 잠깐 바쁘므로 약간의 여유만 둔다.
-//   과거 EMailSender의 42초 블록을 피하려 60초까지 늘렸으나, ESP-Mail-Client로
-//   교체 후 발송이 ~3초로 짧아져 긴 대기가 불필요해졌다.
-#define BOOT_SETTLE_MS             (10UL * 1000UL)            // 부팅 후 최소 10초
+// HomeSpan settling wait (once, before the first send)
+//   HomeSpan initialisation + WebConsole are briefly busy right after boot, so only a little slack is left.
+//   It was once raised to 60 s to avoid EMailSender's 42 s block, but after switching to
+//   ESP-Mail-Client a send takes only ~3 s, so a long wait is no longer needed.
+#define BOOT_SETTLE_MS             (10UL * 1000UL)            // at least 10 s after boot
 
 #define MAIL_SUBJECT_MAX           120
 #define MAIL_BODY_MAX              1024
 
-// SMTP 서버 설정 (Gmail 기본)
-//   465 = SSL(implicit TLS), 587 = STARTTLS. Gmail은 둘 다 지원.
-//   ESP-Mail-Client는 포트에 맞는 연결 모드를 자동 선택한다.
+// SMTP server settings (Gmail default)
+//   465 = SSL (implicit TLS), 587 = STARTTLS. Gmail supports both.
+//   ESP-Mail-Client chooses the connection mode for the port automatically.
 #define SMTP_HOST                  "smtp.gmail.com"
 #define SMTP_PORT                  esp_mail_smtp_port_465   // 465 SSL
-// 단계별 타임아웃 (초) — EMailSender는 42초씩 통째 블록됐으나, 여기선 제어 가능.
+// Per-stage timeouts (seconds) — EMailSender blocked 42 s in one piece, but here it can be controlled.
 #define SMTP_CONNECT_TIMEOUT_SEC   15
 #define SMTP_GREETING_TIMEOUT_SEC  10
 #define SMTP_CHAR_TIMEOUT_SEC      10
 
 // =====================================================================
-// 큐 메시지 구조체 - 헤더에 노출 안 함
+// Queue message struct - not exposed in the header
 // =====================================================================
 struct MailMsg {
   Notifier::Event evt;
@@ -64,34 +64,34 @@ struct MailMsg {
 };
 
 // =====================================================================
-// 내부 상태
+// Internal state
 // =====================================================================
 static QueueHandle_t s_queue = nullptr;
 static TaskHandle_t  s_taskHandle = nullptr;
 
-// 이벤트별 마지막 발송 시각 (rate limit)
+// Last send time per event (rate limit)
 static uint32_t s_lastSendMs[Notifier::EVT_COUNT] = {0};
 
-// 첫 발송 전 인터넷 도달성 게이트 1회 통과 플래그
-//   WiFi 연결 직후 DNS/라우팅이 안 여문 상태에서 SMTP를 시작하면 TLS가
-//   타임아웃까지 갇힌다. NTP 동기화 성공을 인터넷 도달 신호로 삼아 게이트한다.
+// Flag for passing the internet reachability gate once before the first send
+//   Starting SMTP right after the Wi-Fi connection, before DNS/routing are ready, traps TLS until
+//   the timeout. A successful NTP sync is used as the internet-reachable signal for the gate.
 static bool s_netReady = false;
 
-// SMTP send() 진행 중 플래그 (상태 조회용 - Notifier::isSending())
-//   과거 poll 일시중단에 썼으나, 진짜 원인은 측정 태스크의 CPU 점유였다.
-//   지금은 웹/디버그에서 "발송 중" 표시에 쓸 수 있는 정보성 플래그로만 유지.
+// SMTP send() in-progress flag (for status queries - Notifier::isSending())
+//   It was once used to pause poll, but the real cause was the measurement task's CPU use.
+//   It is now kept only as an informational flag that the web/debug can use to show "sending".
 static volatile bool s_sending = false;
 
 // =====================================================================
-// SMTP 상태 콜백 - 단계별 진행 상황을 로그로 (연결→인증→전송 어디서 막히는지)
+// SMTP status callback - logs per-stage progress (where it gets stuck: connect → auth → send)
 // =====================================================================
-//   ESP-Mail-Client가 각 단계마다 이 콜백을 호출한다. EMailSender는 "TIMEOUT"만
-//   뱉었지만, 여기선 어느 단계에서 실패하는지 정확히 드러난다.
+//   ESP-Mail-Client calls this callback at every stage. EMailSender only reported "TIMEOUT",
+//   but here the stage at which it fails is shown exactly.
 static void onSmtpStatus(SMTP_Status status) {
-  // status.info() = 현재 진행 메시지 (연결 중, 로그인 중, 전송 중 등)
+  // status.info() = current progress message (connecting, logging in, sending etc.)
   LOGI("MAIL", "SMTP: %s", status.info());
 
-  // 완료 시 최종 결과
+  // final result on completion
   if (status.success()) {
     LOGI("MAIL", "SMTP done: %d sent, %d failed",
          status.completedCount(), status.failedCount());
@@ -99,7 +99,7 @@ static void onSmtpStatus(SMTP_Status status) {
 }
 
 // =====================================================================
-// 이벤트 이름
+// Event names
 // =====================================================================
 const char* Notifier::eventName(Event evt) {
   switch (evt) {
@@ -116,7 +116,7 @@ const char* Notifier::eventName(Event evt) {
 }
 
 // =====================================================================
-// 이벤트 활성화 여부 (사용자 토글)
+// Whether an event is enabled (user toggle)
 // =====================================================================
 bool Notifier::isEventEnabled(Event evt) {
   if (!settings.mailEnabled()) return false;
@@ -124,10 +124,10 @@ bool Notifier::isEventEnabled(Event evt) {
 }
 
 // =====================================================================
-// Rate limit 검사 - true면 차단됨
+// Rate-limit check - true means blocked
 // =====================================================================
 bool Notifier::isRateLimited(Event evt) {
-  // IP_BOOT, IP_CHANGED, TEST는 항상 허용 (사용자 의도 명확)
+  // IP_BOOT, IP_CHANGED and TEST are always allowed (the user's intent is clear)
   if (evt == EVT_IP_BOOT || evt == EVT_IP_CHANGED || evt == EVT_TEST) return false;
 
   uint32_t now = millis();
@@ -137,7 +137,7 @@ bool Notifier::isRateLimited(Event evt) {
 }
 
 // =====================================================================
-// SMTP 실제 발송 (블록 5~10초)
+// Actual SMTP send (blocks 5~10 s)
 // =====================================================================
 bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
   if (WiFi.status() != WL_CONNECTED) {
@@ -145,30 +145,30 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
     return false;
   }
 
-  // 자격증명 임시 복사 (NVS 변경 중간에 끼면 안전하게)
+  // Temporary copy of the credentials (safe even if an NVS change happens in between)
   String from = settings.mailFrom();
   String pass = settings.mailPass();
   String to   = settings.mailTo();
-  if (to.length() == 0) to = from;   // 수신자 비어있으면 발신자에게
+  if (to.length() == 0) to = from;   // if the recipient is empty, send to the sender
 
   if (from.length() == 0 || pass.length() == 0) {
     LOGE("MAIL", "Cannot send: missing credentials");
     return false;
   }
 
-  // 진단 - SMTP에 전달되는 비밀번호 메타정보 (평문 금지)
+  // Diagnosis - metadata of the password passed to SMTP (no plain text)
   //
-  // [3시점 sum 비교의 마지막 단계]
-  //   메일 비밀번호는 다음 세 시점에서 sum을 출력하여 NVS 흐름을 검증:
-  //     1) 사용자 입력 시점     : portal/web console의 저장 핸들러
-  //     2) 부팅 시 NVS 로드      : Notifier::begin()
-  //     3) SMTP 발송 직전 (여기) : 실제 EMailSender에 전달되는 값
-  //   세 시점의 sum이 모두 일치하면 NVS 영속과 메모리 흐름이 모두 정상.
-  //   불일치하면 어느 단계에서 값이 변형됐는지 격리 가능.
+  // [The last stage of the 3-point sum comparison]
+  //   The mail password's sum is printed at the following three points to verify the NVS flow:
+  //     1) at user input          : the save handler of the portal/web console
+  //     2) NVS load at boot       : Notifier::begin()
+  //     3) right before SMTP send (here) : the value actually passed to EMailSender
+  //   If the sums at all three points match, both NVS persistence and the memory flow are fine.
+  //   If they do not, the stage at which the value was altered can be isolated.
   //
-  // [Gmail 앱 비밀번호 검증 포인트]
-  //   - len이 정확히 16자가 아니면 입력 단계의 공백 미제거 또는 NVS 저장 문제
-  //   - first/last 문자가 공백/제어문자면 입력 오염
+  // [Gmail app password check points]
+  //   - if len is not exactly 16 chars, spaces were not removed at input or there is an NVS storage problem
+  //   - a space/control character at the first/last position means contaminated input
   {
     uint32_t sum = 0;
     for (size_t i = 0; i < pass.length(); i++) sum += (uint8_t)pass[i];
@@ -182,16 +182,16 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
        (unsigned)(ESP.getFreeHeap() / 1024), subject.c_str());
 
   // ===================================================================
-  // ESP-Mail-Client (Mobizt) 로 발송
-  //   - 단계별 상태를 onSmtpStatus으로 로그 (연결/인증/전송 구분)
-  //   - 타임아웃을 단계별로 제어 → EMailSender의 42초 통짜 블록 회피
-  //   - Gmail 앱 비밀번호 지원
+  // Send with ESP-Mail-Client (Mobizt)
+  //   - logs per-stage status with onSmtpStatus (separating connect/auth/send)
+  //   - per-stage timeout control → avoids EMailSender's 42 s single block
+  //   - supports Gmail app passwords
   // ===================================================================
   s_sending = true;
 
-  static SMTPSession smtp;              // 재사용 (매번 생성하면 힙 단편화)
-  smtp.debug(0);                        // 라이브러리 자체 시리얼 디버그는 끔(우리 콜백 사용)
-  smtp.callback(onSmtpStatus);    // 진행 상황 콜백
+  static SMTPSession smtp;              // reused (creating it every time fragments the heap)
+  smtp.debug(0);                        // the library's own serial debug is off (we use our callback)
+  smtp.callback(onSmtpStatus);    // progress callback
 
   Session_Config config;
   config.server.host_name = SMTP_HOST;
@@ -200,12 +200,12 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
   config.login.password   = pass.c_str();
   config.login.user_domain = "";
 
-  // 단계별 타임아웃 (초) - 갇힘 방지
-  config.time.ntp_server  = "";         // NTP는 우리 TimeProvider가 담당
+  // per-stage timeouts (seconds) - prevents getting trapped
+  config.time.ntp_server  = "";         // NTP is handled by our TimeProvider
   config.time.gmt_offset  = 0;
   config.time.day_light_offset = 0;
 
-  // 메시지 구성
+  // compose the message
   SMTP_Message message;
   message.sender.name  = "GarageDoor";
   message.sender.email = from.c_str();
@@ -217,7 +217,7 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
 
   bool ok = false;
 
-  // 연결
+  // connect
   if (!smtp.connect(&config)) {
     LOGE("MAIL", "SMTP connect failed: status=%d err=%d reason=%s",
          smtp.statusCode(), smtp.errorCode(), smtp.errorReason().c_str());
@@ -225,7 +225,7 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
     return false;
   }
 
-  // 로그인 상태 확인 (인증 실패 판별 - 지금까지 못 밝힌 부분)
+  // check the login state (identifies authentication failure - the part not pinned down until now)
   if (!smtp.isLoggedIn()) {
     LOGE("MAIL", "SMTP not logged in (AUTH failed): status=%d err=%d reason=%s",
          smtp.statusCode(), smtp.errorCode(), smtp.errorReason().c_str());
@@ -235,7 +235,7 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
   }
   LOGI("MAIL", "SMTP logged in OK");
 
-  // 발송
+  // send
   if (!MailClient.sendMail(&smtp, &message)) {
     LOGE("MAIL", "SMTP send failed: status=%d err=%d reason=%s",
          smtp.statusCode(), smtp.errorCode(), smtp.errorReason().c_str());
@@ -252,27 +252,27 @@ bool Notifier::sendNow(Event evt, const String& subject, const String& body) {
 }
 
 // =====================================================================
-// 태스크 메인 루프 - 큐에서 메시지 꺼내 발송 + 재시도
+// Task main loop - take a message from the queue and send it + retry
 // =====================================================================
 void Notifier::taskLoop(void* arg) {
   for (;;) {
     MailMsg msg;
-    // 큐 대기 (무한정) - 메시지 도착 시까지 sleep
+    // wait on the queue (indefinitely) - sleep until a message arrives
     if (xQueueReceive(s_queue, &msg, portMAX_DELAY) != pdTRUE) continue;
 
-    // 첫 발송 전 1회: "인터넷 실제 도달 가능"까지 대기 (NTP 성공을 신호로 사용)
-    //   WiFi 붙자마자 급하게 쏘면 DNS/라우팅 미준비로 SMTP가 타임아웃까지 갇힌다.
-    //   NTP 동기화가 되면 외부 통신이 살아있다는 증거이므로, 그때까지 기다린다.
+    // once before the first send: wait until "the internet is really reachable" (using NTP success as the signal)
+    //   firing in a hurry as soon as Wi-Fi attaches traps SMTP until the timeout because DNS/routing are not ready.
+    //   An NTP sync is proof that external communication is alive, so wait until then.
     if (!s_netReady) {
-      s_netReady = true;   // 게이트는 1회만
+      s_netReady = true;   // the gate is passed only once
 
-      // 1) WiFi 연결 확인
+      // 1) check the Wi-Fi connection
       uint32_t w0 = millis();
       while (WiFi.status() != WL_CONNECTED && millis() - w0 < 10000) {
         vTaskDelay(pdMS_TO_TICKS(500));
       }
 
-      // 2) NTP 동기화(=인터넷 도달) 대기. 최대 NET_READY_TIMEOUT_MS까지.
+      // 2) wait for NTP sync (= internet reachable). Up to NET_READY_TIMEOUT_MS.
       uint32_t t0 = millis();
       while (!TimeProvider::isSynced() && (millis() - t0) < NET_READY_TIMEOUT_MS) {
         if (WiFi.status() != WL_CONNECTED) { vTaskDelay(pdMS_TO_TICKS(NET_READY_POLL_MS)); continue; }
@@ -286,31 +286,31 @@ void Notifier::taskLoop(void* arg) {
              (unsigned)(NET_READY_TIMEOUT_MS / 1000));
       }
 
-      // 3) HomeSpan 안정화 대기 - 부팅 후 최소 BOOT_SETTLE_MS 경과 보장.
-      //    HomeSpan 초기화/WebConsole/측정 태스크가 자리 잡고 힙이 안정된 뒤
-      //    TLS를 시작해야 SMTP 타임아웃을 피한다. millis()가 곧 부팅 후 경과시간.
+      // 3) HomeSpan settling wait - guarantees at least BOOT_SETTLE_MS since boot.
+      //    TLS must start after HomeSpan initialisation/WebConsole/the measurement task have settled
+      //    and the heap is stable, to avoid SMTP timeouts. millis() is the time since boot.
       if (millis() < BOOT_SETTLE_MS) {
         uint32_t remain = BOOT_SETTLE_MS - millis();
         LOGI("MAIL", "Waiting %us for HomeSpan/heap to settle before first send",
              (unsigned)(remain / 1000));
         vTaskDelay(pdMS_TO_TICKS(remain));
       }
-      // 추가 짧은 안정화
+      // a short extra settling
       vTaskDelay(pdMS_TO_TICKS(NET_READY_EXTRA_MS));
 
-      // 발송 직전 힙 상태 로깅 - TLS는 40~50KB 연속 힙 필요.
-      //   여기 값이 낮으면(예: <50KB) 힙 부족이 SMTP 실패의 실제 원인.
+      // log the heap state right before sending - TLS needs 40~50KB of contiguous heap.
+      //   if this value is low (e.g. <50KB), lack of heap is the real cause of SMTP failure.
       LOGI("MAIL", "Heap before first send: free=%u KB, min=%u B",
            (unsigned)(ESP.getFreeHeap() / 1024),
            (unsigned)ESP.getMinFreeHeap());
       LOGI("MAIL", "First send proceeding");
     }
 
-    // 발송 시도 (재시도 포함). 재시도 간격은 점증(backoff)하여 로그/네트워크 부담 완화.
-    //   1차 실패 → 30s, 2차 실패 → 60s. TIMEOUT성 실패에 즉시 재돌진하지 않는다.
+    // send attempt (including retries). The retry interval grows (backoff) to ease log/network load.
+    //   1st failure → 30s, 2nd failure → 60s. It does not rush straight back after TIMEOUT-type failures.
     bool ok = false;
     for (uint8_t attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      // WiFi 미연결이면 재시도 자체가 무의미 - 연결 복구까지 대기
+      // if Wi-Fi is not connected, retrying is pointless - wait until the connection recovers
       if (WiFi.status() != WL_CONNECTED) {
         LOGD("MAIL", "WiFi down, deferring send (attempt %u)", attempt);
         vTaskDelay(pdMS_TO_TICKS(5000));
@@ -357,22 +357,22 @@ void Notifier::begin() {
     LOGI("MAIL", "Notifier started (mail %s)",
          settings.mailEnabled() ? "ENABLED" : "DISABLED");
 
-    // 진단 - 부팅 시 NVS에서 로드된 메일 자격증명 상태
+    // Diagnosis - state of the mail credentials loaded from NVS at boot
     //
-    // [3시점 sum 비교의 중간 단계]
-    //   세 시점에서 sum을 출력하여 NVS 흐름 검증:
-    //     1) 입력 저장 시점        : portal/web console
-    //     2) 부팅 시 NVS 로드 (여기): NVS에서 영속 데이터 정상 복원되는지
-    //     3) SMTP 발송 직전        : 실제 사용되는 값
+    // [The middle stage of the 3-point sum comparison]
+    //   The sum is printed at three points to verify the NVS flow:
+    //     1) when the input is saved   : portal/web console
+    //     2) NVS load at boot (here)   : whether persistent data is restored correctly from NVS
+    //     3) right before SMTP send    : the value actually used
     //
-    //   세 시점의 sum이 모두 일치하면 NVS 영속이 정상이라는 강한 증거.
-    //   1번과 2번이 다르면 NVS 저장 단계 문제. 2번과 3번이 다르면 메모리
-    //   흐름 문제로 격리 가능.
+    //   If the sums at all three points match, it is strong evidence that NVS persistence is fine.
+    //   If 1 and 2 differ, it is an NVS storage problem. If 2 and 3 differ, it can be
+    //   isolated as a memory-flow problem.
     //
-    // [출력 정보]
-    //   - from : 이메일 주소는 민감도가 낮으므로 평문 출력 (디버깅 편의)
-    //   - pass : 길이/첫끝/체크섬만 (평문 금지)
-    //            Gmail 앱 비밀번호는 16자 고정. len이 다르면 입력 단계 오염
+    // [Output information]
+    //   - from : an email address is not very sensitive, so it is printed in plain text (debugging convenience)
+    //   - pass : only length/first-last/checksum (no plain text)
+    //            a Gmail app password is fixed at 16 chars. A different len means contaminated input
     String from = settings.mailFrom();
     String pass = settings.mailPass();
     LOGI("MAIL", "  from: \"%s\" (len=%u)",
@@ -405,7 +405,7 @@ bool Notifier::send(Event evt, const String& subject, const String& body) {
 
   MailMsg msg;
   msg.evt = evt;
-  // 안전 복사
+  // safe copy
   strlcpy(msg.subject, subject.c_str(), sizeof(msg.subject));
   strlcpy(msg.body,    body.c_str(),    sizeof(msg.body));
 
@@ -418,7 +418,7 @@ bool Notifier::send(Event evt, const String& subject, const String& body) {
 }
 
 bool Notifier::send(Event evt, const String& body) {
-  // 자동 제목 생성
+  // automatic subject
   String subject = "[FABLE GarageDoor] ";
   subject += eventName(evt);
   return send(evt, subject, body);
@@ -434,10 +434,10 @@ bool Notifier::isSending() {
 }
 
 // =====================================================================
-// 첫 IP 통보 / IP 변경 감지
-//   - 부팅 시 항상 발송 (IP 변경 여부 무관)
-//   - 같은 IP면 EVT_IP_BOOT, 다른 IP면 EVT_IP_CHANGED
-//   - "기기가 살아있다"는 하트비트 + IP 안내 + Web Console 링크 역할
+// First IP notice / IP change detection
+//   - always sent at boot (whether or not the IP changed)
+//   - EVT_IP_BOOT for the same IP, EVT_IP_CHANGED for a different IP
+//   - serves as a "the device is alive" heartbeat + IP notice + Web Console link
 // =====================================================================
 void Notifier::notifyIpAvailable(const IPAddress& ip) {
   if (!settings.mailEnabled()) return;
@@ -445,10 +445,10 @@ void Notifier::notifyIpAvailable(const IPAddress& ip) {
   String ipStr = ip.toString();
   String last = settings.mailLastIp();
 
-  // 이번 IP를 NVS에 기록 (다음 부팅 비교용)
+  // record this IP in NVS (for comparison on the next boot)
   settings.setMailLastIp(ipStr);
 
-  // 이벤트 종류 결정 - 첫 부팅인지, IP 변경됐는지, 같은 IP 재부팅인지
+  // decide the event type - first boot, IP changed, or reboot with the same IP
   Event evt;
   String subject;
   bool ipChanged = (last.length() > 0 && last != ipStr);
@@ -456,87 +456,87 @@ void Notifier::notifyIpAvailable(const IPAddress& ip) {
 
   if (ipChanged) {
     evt = EVT_IP_CHANGED;
-    subject = "[FABLE GarageDoor] IP 변경 알림";
+    subject = "[FABLE GarageDoor] IP change notice";
   } else {
-    // 첫 부팅이거나 같은 IP 재부팅 - 모두 IP_BOOT로
+    // first boot or reboot with the same IP - both as IP_BOOT
     evt = EVT_IP_BOOT;
-    subject = "[FABLE GarageDoor] 부팅 완료 - IP 통보";
+    subject = "[FABLE GarageDoor] Boot complete - IP notice";
   }
 
   String body;
   body.reserve(512);
-  body += "FABLE GarageDoor 액세서리가 정상 부팅되었습니다.\r\n\r\n";
-  body += "IP 주소     : ";  body += ipStr; body += "\r\n";
+  body += "The FABLE GarageDoor accessory has booted normally.\r\n\r\n";
+  body += "IP address  : ";  body += ipStr; body += "\r\n";
   body += "Web Console : http://"; body += ipStr; body += ":8080/\r\n";
   if (ipChanged) {
-    body += "이전 IP     : "; body += last; body += "\r\n";
+    body += "Previous IP : "; body += last; body += "\r\n";
   } else if (firstBoot) {
-    body += "이전 IP     : (첫 부팅)\r\n";
+    body += "Previous IP : (first boot)\r\n";
   } else {
-    body += "이전 IP     : "; body += last; body += " (변경 없음)\r\n";
+    body += "Previous IP : "; body += last; body += " (unchanged)\r\n";
   }
   body += "WiFi SSID   : "; body += WiFi.SSID(); body += "\r\n";
   body += "RSSI        : "; body += String(WiFi.RSSI()); body += " dBm\r\n";
-  body += "펌웨어      : " FW_VERSION " (" FW_BUILD_DATE ")\r\n";
-  body += "마지막 부팅 : "; body += Watchdog::reasonName(Watchdog::lastBootReason()); body += "\r\n";
+  body += "Firmware    : " FW_VERSION " (" FW_BUILD_DATE ")\r\n";
+  body += "Last boot   : "; body += Watchdog::reasonName(Watchdog::lastBootReason()); body += "\r\n";
   body += "\r\n";
-  body += "이 메일은 GarageDoor 액세서리가 자동 발송했습니다.\r\n";
-  body += "수신을 원치 않으시면 Web Console > 설정 > 알림 설정에서 끌 수 있습니다.\r\n";
+  body += "This mail was sent automatically by the GarageDoor accessory.\r\n";
+  body += "To stop receiving it, turn it off in Web Console > Settings > Email notifications.\r\n";
 
   send(evt, subject, body);
 }
 
 // =====================================================================
-// 비정상 부팅 사유 검사
+// Abnormal boot reason check
 // =====================================================================
 void Notifier::notifyBootReasonIfAbnormal() {
   Watchdog::Reason r = Watchdog::lastBootReason();
 
-  // 정상 사유는 무시
+  // ignore normal reasons
   if (r == Watchdog::REASON_POWER_ON ||
       r == Watchdog::REASON_USER_REBOOT ||
       r == Watchdog::REASON_OTA) {
     return;
   }
 
-  // 비정상 또는 특수 사유
-  String subject = "[FABLE GarageDoor] ⚠️ 비정상 재부팅 - ";
+  // abnormal or special reasons
+  String subject = "[FABLE GarageDoor] ⚠️ Abnormal reboot - ";
   subject += Watchdog::reasonName(r);
 
   String body;
   body.reserve(400);
-  body += "FABLE GarageDoor 액세서리가 비정상 사유로 재부팅되었습니다.\r\n\r\n";
-  body += "재부팅 사유 : "; body += Watchdog::reasonName(r); body += "\r\n";
+  body += "The FABLE GarageDoor accessory rebooted for an abnormal reason.\r\n\r\n";
+  body += "Reason      : "; body += Watchdog::reasonName(r); body += "\r\n";
 
-  // 사유별 추가 안내
+  // extra guidance per reason
   if (r == Watchdog::REASON_HW_WDT) {
-    body += "설명        : 하드웨어 와치독이 트리거되었습니다.\r\n";
-    body += "              메인 loop이 응답하지 않은 상태가 감지되었습니다.\r\n";
+    body += "Details     : the hardware watchdog was triggered.\r\n";
+    body += "              The main loop was detected not responding.\r\n";
   } else if (r == Watchdog::REASON_SW_WDT_HANG) {
-    body += "설명        : 소프트웨어 와치독이 hang을 감지했습니다.\r\n";
-    body += "              LED + HomeSpan 둘 다 정지 상태였습니다.\r\n";
+    body += "Details     : the software watchdog detected a hang.\r\n";
+    body += "              Both the LED and HomeSpan had stopped.\r\n";
   } else if (r == Watchdog::REASON_BROWNOUT) {
-    body += "설명        : 전원 전압이 일시적으로 떨어졌습니다.\r\n";
-    body += "              인터폰 노이즈 또는 USB 케이블/어댑터 점검 권장.\r\n";
+    body += "Details     : the supply voltage dropped briefly.\r\n";
+    body += "              Check for intercom noise or the USB cable/adapter.\r\n";
   } else if (r == Watchdog::REASON_PANIC || r == Watchdog::REASON_EXCEPTION) {
-    body += "설명        : 펌웨어 예외/패닉이 발생했습니다.\r\n";
-    body += "              펌웨어 버그 가능성 - Web Console 로그 확인.\r\n";
+    body += "Details     : a firmware exception/panic occurred.\r\n";
+    body += "              Possibly a firmware bug - check the Web Console log.\r\n";
   } else if (r == Watchdog::REASON_WIFI_FAIL) {
-    body += "설명        : WiFi 연결이 영속적으로 실패했습니다.\r\n";
+    body += "Details     : the Wi-Fi connection failed permanently.\r\n";
   } else if (r == Watchdog::REASON_FACTORY) {
-    subject = "[FABLE GarageDoor] 공장 초기화 완료";
-    body = "FABLE GarageDoor 액세서리가 공장 초기화되었습니다.\r\n\r\n";
-    body += "재설정이 필요하면 캡티브 포털 모드에서 새로 설정하세요.\r\n";
-    body += "WiFi: GarageDoor-XXXXXX (오픈 AP)\r\n";
+    subject = "[FABLE GarageDoor] Factory reset complete";
+    body = "The FABLE GarageDoor accessory has been factory reset.\r\n\r\n";
+    body += "To set it up again, configure it from scratch in captive portal mode.\r\n";
+    body += "WiFi: GarageDoor-XXXXXX (open AP)\r\n";
     send(EVT_FACTORY_RESET, subject, body);
     return;
   }
 
   body += "\r\n";
-  body += "조치 권장:\r\n";
-  body += "1. Web Console > 로그 탭에서 시스템 로그 확인\r\n";
-  body += "2. wdt history 명령으로 최근 재부팅 사유 5건 확인\r\n";
-  body += "3. 반복 발생 시 펌웨어 업데이트 또는 HW 점검\r\n";
+  body += "Recommended actions:\r\n";
+  body += "1. Check the system log in Web Console > Log tab\r\n";
+  body += "2. Check the last 5 reboot reasons with the wdt history command\r\n";
+  body += "3. If it keeps happening, update the firmware or inspect the hardware\r\n";
 
   send(EVT_BOOT_ABNORMAL, subject, body);
 }

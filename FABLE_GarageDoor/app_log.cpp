@@ -1,7 +1,7 @@
 // =============================================================================
 // app_log.cpp
-//   레벨 필터링 후 시리얼로 출력
-//   레벨 필터링 후 시리얼 + RingLog 양쪽으로 출력
+//   Output to Serial after level filtering
+//   Output to both Serial and RingLog after level filtering
 // =============================================================================
 #include "app_log.h"
 #include "app_config.h"
@@ -19,20 +19,20 @@ const char* Logger::levelStr(LogLevel lvl) {
   }
 }
 
-// 타임스탬프 포맷 — TimeProvider에 위임
-//   NTP 동기화 전: "HH:MM:SS.mmm" (부팅 후 경과시간)
-//   NTP 동기화 후: "YYMMDD-HH:MM:SS.mmm" (한국 시간)
-// 책 부록 J "NTP 시간 동기화" 참조
+// Timestamp format — delegated to TimeProvider
+//   before NTP sync: "HH:MM:SS.mmm" (time since boot)
+//   after NTP sync:  "YYMMDD-HH:MM:SS.mmm" (Korea time)
+// See book Appendix J "NTP time synchronization"
 void Logger::formatTimestamp(char* buf, size_t bufsz) {
   TimeProvider::formatTimestamp(buf, bufsz);
 }
 
 void Logger::log(LogLevel lvl, const char* tag, const char* fmt, ...) {
-  // 레벨 필터링 - 현재 설정 레벨보다 낮은(더 중요한) 것만 출력
+  // Level filtering - output only levels lower (more important) than the current setting
   if (lvl == LOG_NONE) return;
   if ((uint8_t)lvl > (uint8_t)settings.logLevel()) return;
 
-  // 타임스탬프 버퍼 — NTP 동기화 후 형식이 19자라 24바이트로 여유
+  // Timestamp buffer — after NTP sync the format is 19 chars, so 24 bytes leaves room
   char ts[24];
   formatTimestamp(ts, sizeof(ts));
 
@@ -42,13 +42,13 @@ void Logger::log(LogLevel lvl, const char* tag, const char* fmt, ...) {
   vsnprintf(body, sizeof(body), fmt, ap);
   va_end(ap);
 
-  // 최종 라인 조립 - 시리얼과 RingLog 양쪽으로 발송
+  // Assemble the final line - send to both Serial and RingLog
   char line[256];
   snprintf(line, sizeof(line), "[%s] [%s] [%s] %s",
            ts, levelStr(lvl), tag ? tag : "-", body);
 
   Serial.println(line);
 
-  // 메모리 ring buffer에도 추가 - Web Console 로그 탭에서 사용
+  // Also add to the in-memory ring buffer - used by the Web Console Log tab
   RingLog::push(line);
 }

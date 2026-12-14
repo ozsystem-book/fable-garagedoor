@@ -1,48 +1,48 @@
 // =============================================================================
-// FABLE_GarageDoor.ino — 메인 스케치
+// FABLE_GarageDoor.ino — main sketch
 //
 //   FABLE GarageDoor
-//   Apple HomeKit Garage Door Opener (릴레이 펄스 제어 + 위치/모터 센서 추종)
+//   Apple HomeKit Garage Door Opener (relay pulse control + position/motor sensor tracking)
 //
 //   ─────────────────────────────────────────────────────────────────────
-//   오즈시스템 IoT 시리즈
-//     #1 FABLE KEY           — iPhone BLE 근접 자동 도어락
-//     #2 FABLE GateOpener    — HomeKit 인터폰 펄스 컨트롤러
-//     #3 FABLE SubwooferCtrl — HomeKit 서브우퍼 자동 전원 제어
-//     #4 FABLE TurntableCtrl — 턴테이블 동작 감지 앰프 자동화
-//     #5 FABLE ParkGuard     — 주차장 도어 충돌 방지 근접 경고
-//     #6 FABLE GarageDoor    — HomeKit 차고문 개폐 컨트롤러          ← 본 프로젝트
+//   OZSYSTEM IoT Series
+//     #1 FABLE KEY           — iPhone BLE proximity automatic door lock
+//     #2 FABLE GateOpener    — HomeKit intercom pulse controller
+//     #3 FABLE SubwooferCtrl — HomeKit subwoofer automatic power control
+//     #4 FABLE TurntableCtrl — amplifier automation by turntable activity detection
+//     #5 FABLE ParkGuard     — parking door collision-avoidance proximity warning
+//     #6 FABLE GarageDoor    — HomeKit garage door controller             ← this project
 //
-//   Author : 우혁준 / OZ-Systems
+//   Author : Woo Hyuk Joon / OZ-Systems
 //   License: CC BY-NC 4.0
-//   Base   : FABLE ParkGuard 프레임워크 파생 (ESPHap → HomeSpan 이관)
+//   Base   : derived from the FABLE ParkGuard framework (ESPHap → HomeSpan migration)
 //   ─────────────────────────────────────────────────────────────────────
 //
-//   [무엇을 하나]
-//     릴레이 펄스로 차고문을 열고/닫고/정지한다. 위치센서(top/mid/bot)와
-//     모터방향센서(fwd/rvs)로 문의 실제 상태를 추종해, Apple Home 의
-//     GarageDoorOpener 프로파일(현재상태/목표상태/방해물)에 노출한다.
-//     현장 리모컨·벽버튼으로 움직여도 홈 앱에 반영된다.
+//   [What it does]
+//     Opens/closes/stops the garage door with relay pulses. It tracks the door's real state with
+//     position sensors (top/mid/bot) and motor direction sensors (fwd/rvs), and exposes it through
+//     Apple Home's GarageDoorOpener profile (current state/target state/obstruction).
+//     Movements with the on-site remote or wall button are reflected in the Home app too.
 //
-//   [HomeKit 구성 — GarageDoorOpener 단일 서비스 + 브리지]
+//   [HomeKit layout — single GarageDoorOpener service + bridge]
 //     GarageDoorOpener
 //       CurrentDoorState    Open/Closed/Opening/Closing/Stopped
-//       TargetDoorState     Open/Closed (홈 앱에서 쓰기)
-//       ObstructionDetected 항상 0 고정 (하드웨어에 감지 수단 없음)
+//       TargetDoorState     Open/Closed (written from the Home app)
+//       ObstructionDetected always fixed at 0 (the hardware has no means of detecting it)
 //
-//   [ESPHap 원본 대비 변경]
-//     - 프레임워크: ESPHap/wolfSSL → HomeSpan (ESP32 코어 3.x 호환)
-//     - 구조: 단일 .ino → ParkGuard 모듈 아키텍처 (부팅분기/WiFi/CLI/웹/로그)
-//     - 방해물 오탐 제거 (STOPPED→obstruction=1 → 항상 0)
-//     - 위치센서 채터링 방지(stable_read)를 태스크 기반으로 재구성
+//   [Changes from the ESPHap original]
+//     - framework: ESPHap/wolfSSL → HomeSpan (ESP32 core 3.x compatible)
+//     - structure: a single .ino → the ParkGuard module architecture (boot branching/Wi-Fi/CLI/web/log)
+//     - false obstruction alarms removed (STOPPED→obstruction=1 → always 0)
+//     - position sensor chatter prevention (stable_read) restructured as task-based
 //
-//   [부팅 흐름] (ParkGuard 계승)
-//     자격증명 있으면 STA + HomeSpan, 없으면 AP + Captive Portal
-//     ★ 도어 상태 감지는 네트워크와 독립적으로 항상 동작 (제어는 STA에서만)
+//   [Boot flow] (inherited from ParkGuard)
+//     with credentials STA + HomeSpan, without them AP + Captive Portal
+//     ★ door state sensing always runs independently of the network (control only in STA)
 //
-//   [빌드 환경]
-//     - 보드: "ESP32S3 Dev Module" (N16R8 권장)
-//     - 라이브러리: HomeSpan v2.1.8+, Adafruit NeoPixel, ESP-Mail-Client(선택)
+//   [Build environment]
+//     - board: "ESP32S3 Dev Module" (N16R8 recommended)
+//     - libraries: HomeSpan v2.1.8+, Adafruit NeoPixel, ESP-Mail-Client (optional)
 //     - Partition: 16M Flash / PSRAM: OPI PSRAM / USB CDC On Boot: Enabled
 // =============================================================================
 #include "HomeSpan.h"
@@ -64,61 +64,61 @@
 #include "perf_probe.h"
 #include "gpio_scan.h"
 
-// 부팅 모드
+// Boot mode
 static WifiManager::Mode g_mode = WifiManager::MODE_UNKNOWN;
 
-// HomeKit 서비스 인스턴스
+// HomeKit service instances
 static DevGarageDoor* g_door = nullptr;
 static DevVentSwitch* g_vent = nullptr;
 
 // =====================================================================
-// LED 상태 갱신 — 온보드 WS2812에 도어 상태 색을 반영
+// LED state update — reflects the door state colour on the on-board WS2812
 // =====================================================================
 static void refreshLed() {
   switch (DoorSense::state()) {
     case DoorSense::ST_OPEN:
-      LedManager::setState(LedManager::STATE_DOOR_OPEN);      // 초록 고정
+      LedManager::setState(LedManager::STATE_DOOR_OPEN);      // green steady
       break;
     case DoorSense::ST_CLOSED:
-      LedManager::setState(LedManager::STATE_DOOR_CLOSED);    // 빨강 최소
+      LedManager::setState(LedManager::STATE_DOOR_CLOSED);    // dim red
       break;
     case DoorSense::ST_OPENING:
-      LedManager::setState(LedManager::STATE_DOOR_OPENING);   // 초록 호흡
+      LedManager::setState(LedManager::STATE_DOOR_OPENING);   // green breathing
       break;
     case DoorSense::ST_CLOSING:
-      LedManager::setState(LedManager::STATE_DOOR_CLOSING);   // 빨강 호흡
+      LedManager::setState(LedManager::STATE_DOOR_CLOSING);   // red breathing
       break;
     case DoorSense::ST_STOPPED:
     default:
-      LedManager::setState(LedManager::STATE_DOOR_STOPPED);   // 호박 고정
+      LedManager::setState(LedManager::STATE_DOOR_STOPPED);   // amber steady
       break;
   }
 }
 
 // =====================================================================
-// 콜백: 도어 상태 변화 (DoorSense 태스크에서 호출)
+// Callback: door state change (called from the DoorSense task)
 // =====================================================================
 static void onDoorStateChange(DoorSense::State prev, DoorSense::State now) {
-  // 1) HomeKit 현재 상태 갱신 (STA 모드에서 서비스가 있을 때)
+  // 1) update the HomeKit current state (when the service exists in STA mode)
   if (g_door) g_door->syncFromSensor(now);
 
-  // 2) 온보드 LED
+  // 2) on-board LED
   refreshLed();
 
   LOGI("APP", "Door %s -> %s", DoorSense::stateName(prev), DoorSense::stateName(now));
 }
 
 // =====================================================================
-// 도어 상태 감지 시작 — WiFi/HomeKit과 독립. 어떤 부팅 모드에서든 호출.
-//   [설계 원칙] 상태 감지는 네트워크와 분리되어 항상 동작한다.
-//   단, 원격 '제어'는 HomeKit(STA)에서만 가능하다. AP 모드에서도 현장
-//   리모컨으로 문을 여닫으면 LED와 내부 상태는 정상 추종한다.
+// Start door state sensing — independent of Wi-Fi/HomeKit. Called in every boot mode.
+//   [Design principle] state sensing is separated from the network and always runs.
+//   However, remote 'control' is possible only through HomeKit (STA). Even in AP mode, opening and
+//   closing the door with the on-site remote is tracked normally by the LED and internal state.
 // =====================================================================
 static void startDoorSense() {
   DoorSense::begin();
   DoorSense::onChange(onDoorStateChange);
 
-  // 부팅 시점 현재 상태 즉시 반영
+  // reflect the current state at boot immediately
   if (g_door) g_door->syncFromSensor(DoorSense::state());
   refreshLed();
 
@@ -126,30 +126,30 @@ static void startDoorSense() {
 }
 
 // =====================================================================
-// STA 모드 setup — HomeSpan 정상 운영
+// STA mode setup — HomeSpan normal operation
 // =====================================================================
 static void setupStation() {
   LOGI("BOOT", "Starting STA mode with HomeSpan");
 
-  // (출력 Fail-Safe 는 setup() 최상단에서 이미 완료)
+  // (the output fail-safe is already done at the very top of setup())
 
-  // [메시 WiFi 대응] 모든 채널 스캔 + RSSI 정렬로 '가장 강한 AP' 선택.
-  //   setScanMethod 만으로는 스캔만 하고 아무 AP나 붙을 수 있다.
-  //   setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL) 를 함께 줘야 신호 세기 순으로
-  //   정렬해 옆의 강한 AP 를 고른다. (메시에서 멀리 있는 약한 AP 를 무는 문제 해결)
+  // [Handling mesh Wi-Fi] scan all channels + sort by RSSI to choose 'the strongest AP'.
+  //   setScanMethod alone only scans and may attach to any AP.
+  //   setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL) must be given too, to sort by signal strength
+  //   and pick the strong AP nearby. (fixes latching onto a weak, distant AP on a mesh)
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   homeSpan.setWifiCredentials(
     WifiManager::ssid().c_str(),
     WifiManager::pass().c_str()
   );
-  // [메시 로밍] HomeSpan 내장 재스캔. ※ iTime/pTime 단위는 '분'.
+  // [Mesh roaming] HomeSpan's built-in rescan. ※ iTime/pTime are in 'minutes'.
   //   enableWiFiRescan(iTime=1, pTime=60, thresh=9)
-  //     iTime=1  : 연결 후 1분 뒤 첫 재스캔 (메시 재부팅 후 가까운 AP 살아나면 이동)
-  //     pTime=60 : 이후 60분마다 재스캔 (평상시엔 드물게 — 일상 동작 방해 없음)
-  //     thresh=9 : 현재 AP보다 9 RSSI 이상 강해야 전환 (핑퐁 방지, 5→9로 상향)
-  //   재스캔 시 setSortMethod 정렬로 '가장 강한 AP' 를 고른다. 조건 안 맞으면
-  //   현재 연결을 그대로 유지하므로 불필요한 끊김이 없다.
+  //     iTime=1  : first rescan 1 minute after connecting (moves to a nearby AP once it is back after a mesh reboot)
+  //     pTime=60 : rescan every 60 minutes after that (rare in normal times — no disruption to daily operation)
+  //     thresh=9 : switch only if at least 9 RSSI stronger than the current AP (prevents ping-pong, raised 5→9)
+  //   On a rescan the setSortMethod ordering picks 'the strongest AP'. If the condition is not met,
+  //   the current connection is kept as is, so there are no needless dropouts.
   homeSpan.enableWiFiRescan(1, 60, 9);
 
   homeSpan.setLogLevel(settings.hsLogLevel());
@@ -158,17 +158,17 @@ static void setupStation() {
 
   homeSpan.begin(HK_CATEGORY, HK_DISPLAY_NAME, HK_DISPLAY_NAME);
 
-  // [Super Mini 안테나 대응] TX 파워 사전 인하 (계승)
+  // [Super Mini antenna handling] lower the TX power in advance (inherited)
   {
     int32_t txp = settings.txPower();
     if (txp != 0) WiFi.setTxPower((wifi_power_t)txp);
   }
 
   // -------------------------------------------------------------------
-  // 액세서리 등록 — 브리지 + GarageDoorOpener
+  // accessory registration — bridge + GarageDoorOpener
   // -------------------------------------------------------------------
 
-  // --- #1 브리지 (이름 상속용) ---
+  // --- #1 bridge (for name inheritance) ---
   new SpanAccessory();
     new Service::AccessoryInformation();
       new Characteristic::Identify();
@@ -178,7 +178,7 @@ static void setupStation() {
       new Characteristic::SerialNumber(FW_NAME "-BRIDGE");
       new Characteristic::FirmwareRevision(FW_VERSION);
 
-  // --- #2 차고문 ---
+  // --- #2 garage door ---
   new SpanAccessory();
     new Service::AccessoryInformation();
       new Characteristic::Identify();
@@ -189,7 +189,7 @@ static void setupStation() {
       new Characteristic::FirmwareRevision(FW_VERSION);
     g_door = new DevGarageDoor();
 
-  // --- #3 환기 스위치 ---
+  // --- #3 vent switch ---
   new SpanAccessory();
     new Service::AccessoryInformation();
       new Characteristic::Identify();
@@ -201,13 +201,13 @@ static void setupStation() {
     g_vent = new DevVentSwitch();
 
   // -------------------------------------------------------------------
-  // 도어 감지 시작 — HomeKit 서비스 생성 후 (콜백이 서비스를 참조)
+  // start door sensing — after the HomeKit services are created (the callback refers to them)
   // -------------------------------------------------------------------
   startDoorSense();
 
-  // CLI / 버튼
+  // CLI / button
   Cli::begin();
-  BootButton::begin(false);   // 짧게 누름(수동 토글) 비활성 — 안전상 홈/CLI로만 제어
+  BootButton::begin(false);   // short press (manual toggle) disabled — for safety, control only via Home/CLI
 
   // NTP
   TimeProvider::begin();
@@ -217,12 +217,12 @@ static void setupStation() {
 }
 
 // =====================================================================
-// AP 모드 setup — Captive Portal
+// AP mode setup — Captive Portal
 // =====================================================================
 static void setupAccessPoint() {
   LOGI("BOOT", "Starting AP mode (no WiFi credentials)");
 
-  DoorControl::begin();   // (setup 최상단에서 이미 완료 — 방어적 재확정, 무해)
+  DoorControl::begin();   // (already done at the very top of setup — defensive re-confirmation, harmless)
 
   if (!WifiManager::startAP()) {
     LOGE("BOOT", "Failed to start AP mode, rebooting in 5s");
@@ -234,17 +234,17 @@ static void setupAccessPoint() {
   LedManager::setState(LedManager::STATE_AP);
   BootButton::begin(false);
 
-  // 도어 상태 감지는 AP 모드에서도 동작 (현장 리모컨 추종). 원격 제어만 불가.
+  // door state sensing works in AP mode too (tracks the on-site remote). Only remote control is unavailable.
   startDoorSense();
 
-  // AP 모드에선 HomeSpan 이 없으므로 Serial 을 우리 CLI 입력으로 쓴다.
+  // in AP mode there is no HomeSpan, so Serial is used as our CLI input.
   Cli::begin();
 
   LOGI("BOOT", "AP setup complete. Connect to WiFi '%sXXXXXX' and open any URL.",
        AP_SSID_PREFIX);
   Serial.println();
-  Serial.println("[AP 모드] 시리얼 CLI 사용 가능 — 'help' 입력. 예: status / door / wifi");
-  Serial.println("          (STA 연결되면 시리얼은 HomeSpan 전용으로 전환됩니다)");
+  Serial.println("[AP mode] serial CLI available — type 'help'. e.g. status / door / wifi");
+  Serial.println("          (once STA connects, serial switches to HomeSpan only)");
 }
 
 // =====================================================================
@@ -253,14 +253,14 @@ static void setupAccessPoint() {
 void setup() {
   Serial.begin(115200);
 
-  // ── 최우선: GPIO 안전 상태 확정 ──────────────────────────────────
-  //   다른 어떤 초기화보다 먼저, 부팅 직후 곧바로:
-  //     - 입력핀 전부 INPUT_PULLUP (부유 구간 제거 → 노이즈 오검출 방지)
-  //     - 제어 출력핀 전부 OUTPUT + LOW (릴레이 오동작 방지 Fail-Safe)
-  //   homeSpan.begin()/WiFi 연결이 수 초 걸릴 수 있어, 그 전에 핀을 잡는다.
-  DoorSense::initPins();     // 입력핀 풀업
-  DoorControl::begin();      // 출력핀 OUTPUT + LOW
-  GpioScan::begin();         // 미사용 GPIO 스캐너 (숨은 센서 찾기)
+  // ── Top priority: fix the GPIO safe state ──────────────────────────
+  //   before any other initialisation, right after boot:
+  //     - every input pin INPUT_PULLUP (removes the floating period → prevents false detection from noise)
+  //     - every control output pin OUTPUT + LOW (fail-safe against relay misoperation)
+  //   homeSpan.begin()/the Wi-Fi connection can take several seconds, so the pins are fixed before that.
+  DoorSense::initPins();     // input pin pull-ups
+  DoorControl::begin();      // output pins OUTPUT + LOW
+  GpioScan::begin();         // unused GPIO scanner (find hidden sensors)
   // ────────────────────────────────────────────────────────────────
 
   delay(200);
@@ -273,7 +273,7 @@ void setup() {
   Serial.println("  Relay pulse + position/motor sensing");
   Serial.printf ("  Board  : %s (LED=GPIO%d)\r\n", BOARD_NAME, STATUS_LED_GPIO);
   Serial.println("");
-  Serial.println("  Author : 우혁준 (OZ-Systems)");
+  Serial.println("  Author : Woo Hyuk Joon (OZ-Systems)");
   Serial.println("  License: CC BY-NC 4.0");
   Serial.println("==============================================");
 
@@ -297,22 +297,22 @@ void setup() {
 
   if (g_mode == WifiManager::MODE_STA) {
     Serial.println();
-    Serial.println("[시리얼은 HomeSpan 전용 — s=status, i=info, X=unpair 등]");
-    Serial.println("[상태/제어/CLI는 Web Console: http://<디바이스IP>:8080/]");
+    Serial.println("[Serial is HomeSpan only — s=status, i=info, X=unpair etc.]");
+    Serial.println("[status/control/CLI are in the Web Console: http://<device IP>:8080/]");
     Serial.println();
   }
 }
 
 // =====================================================================
-// STA 첫 연결 타임아웃 — 90초 내 연결 실패 시 AP fallback (재부팅)
-//   재부팅해도 도어 상태 감지는 startDoorSense()로 항상 살아난다.
+// STA first-connection timeout — AP fallback (reboot) if the connection fails within 90 s
+//   even after a reboot, door state sensing always comes back through startDoorSense().
 // =====================================================================
 #define STA_FIRST_CONNECT_TIMEOUT_MS  90000UL
 
 void loop() {
   Perf::loopTick();
   Watchdog::poll();
-  GpioScan::poll();          // 미사용 GPIO 상태 갱신 (모드 무관)
+  GpioScan::poll();          // update unused GPIO states (regardless of mode)
 
   if (g_mode == WifiManager::MODE_STA) {
     homeSpan.poll();
@@ -320,8 +320,8 @@ void loop() {
 
     BootButton::poll();
 
-    // 방해물 센서 주기 폴링 (설정 ON 일 때만 실제 반영).
-    //   obstructionDetected()가 ~100ms 블로킹이므로 500ms 간격으로만 부른다.
+    // periodic polling of the obstruction sensor (actually reflected only when the setting is ON).
+    //   obstructionDetected() blocks ~100ms, so it is called only at 500ms intervals.
     {
       static uint32_t s_obstMs = 0;
       if (g_door && (millis() - s_obstMs >= 500)) {
@@ -330,8 +330,8 @@ void loop() {
       }
     }
 
-    // 환기 스위치 상태 동기화 (물리 1/3 위치 ↔ HomeKit 스위치 ON/OFF).
-    //   외부 리모컨으로 닫거나 열면 스위치가 스스로 OFF 가 되도록. 가볍게 자주.
+    // sync the vent switch state (physical 1/3 position ↔ HomeKit switch ON/OFF).
+    //   so the switch turns itself OFF when the door is closed or opened with the external remote. Light and frequent.
     {
       static uint32_t s_ventSyncMs = 0;
       if (g_vent && (millis() - s_ventSyncMs >= 500)) {
@@ -340,16 +340,16 @@ void loop() {
       }
     }
 
-    // 하드웨어 페어링 해제 버튼 (원본 UNPARING_PIN 계승)
-    //   PIN_UNPAIR 가 LOW(눌림)로 일정 횟수 연속 확인되면 HomeKit 페어링 해제.
-    //   원본은 5회 카운트였고, 폴링 주기가 빨라 실수 방지를 위해 주기를 둔다.
+    // hardware unpair button (inherits the original UNPARING_PIN)
+    //   when PIN_UNPAIR is confirmed LOW (pressed) a set number of times in a row, the HomeKit pairing is removed.
+    //   the original counted 5 times; the polling here is fast, so a period is used to prevent accidents.
     {
       static uint32_t s_unpairLastMs = 0;
       static uint8_t  s_unpairCnt = 0;
-      if (millis() - s_unpairLastMs >= 100) {   // 100ms 간격 샘플
+      if (millis() - s_unpairLastMs >= 100) {   // sample every 100ms
         s_unpairLastMs = millis();
         if (digitalRead(PIN_UNPAIR) == LOW) {
-          if (++s_unpairCnt >= 20) {            // 100ms × 20 = 2초 유지
+          if (++s_unpairCnt >= 20) {            // 100ms × 20 = held for 2 s
             LOGW("APP", "Unpair button held — clearing HomeKit pairing");
             homeSpan.processSerialCommand("X");
             delay(1500);
@@ -361,18 +361,18 @@ void loop() {
       }
     }
 
-    // 주기적: LED 갱신 (상태변화 콜백 외 안전망)
+    // periodic: LED update (a safety net besides the state-change callback)
     static uint32_t s_lastUiMs = 0;
     if (millis() - s_lastUiMs >= 500) {
       s_lastUiMs = millis();
       refreshLed();
     }
 
-    // WebConsole 폴링 (WiFi 연결 후 시작)
+    // WebConsole polling (starts after the Wi-Fi connection)
     static bool s_webStarted = false;
     if (s_webStarted) WebConsole::poll();
 
-    // STA 첫 연결 타임아웃 감시 (계승)
+    // watch the STA first-connection timeout (inherited)
     static bool     s_everConnected = false;
     static uint32_t s_staBootMs     = millis();
     if (!s_everConnected) {
@@ -384,7 +384,7 @@ void loop() {
       }
     }
 
-    // WiFi 연결 상태 변화 (계승)
+    // Wi-Fi connection state changes (inherited)
     static bool s_wasConnected = false;
     static uint32_t s_lastCheckMs = 0;
     uint32_t now = millis();
@@ -395,7 +395,7 @@ void loop() {
         s_wasConnected = connected;
         if (connected) {
           s_everConnected = true;
-          Watchdog::setWifiMonitorEnabled(true);   // STA 연결됨 → WiFi 감시 ON
+          Watchdog::setWifiMonitorEnabled(true);   // STA connected → Wi-Fi monitoring ON
           refreshLed();
           LOGI("WIFI", "Connected, IP=%s RSSI=%d",
                WiFi.localIP().toString().c_str(), WiFi.RSSI());
@@ -423,22 +423,22 @@ void loop() {
       }
     }
 
-    // [메시 로밍] HomeSpan 의 enableWiFiRescan(setup 참조)이 담당한다.
-    //   연결 후 1분 뒤 첫 재스캔, 이후 60분마다 재스캔하여 현재보다 9 RSSI 이상
-    //   강한 AP 가 있으면 자동 전환. setSortMethod 와 결합돼 강한 AP 를 고른다.
-    //   (자체 loop 로밍은 이 기능과 중복이라 제거함.)
+    // [Mesh roaming] handled by HomeSpan's enableWiFiRescan (see setup).
+    //   First rescan 1 minute after connecting, then every 60 minutes; if there is an AP at least
+    //   9 RSSI stronger than the current one, it switches automatically. Combined with setSortMethod it picks the strong AP.
+    //   (our own loop roaming duplicated this feature and was removed.)
   } else {
-    // AP 모드 — WiFi 설정 대기 중에도 도어 상태 감지는 계속.
+    // AP mode — door state sensing continues even while waiting for Wi-Fi setup.
     CaptivePortal::poll();
     BootButton::poll();
 
-    // [AP 모드 전용] 시리얼 CLI 처리.
-    //   AP 모드엔 HomeSpan 이 없어 Serial 이 놀고 있으므로, 이때만 시리얼로
-    //   우리 CLI(status/door/open/close/wifi 등)를 받는다. WiFi 설정 전에도
-    //   시리얼로 진단·제어가 가능하다. STA 로 넘어가면 Serial 은 HomeSpan 전용.
+    // [AP mode only] serial CLI handling.
+    //   in AP mode there is no HomeSpan and Serial is idle, so only then is our CLI
+    //   (status/door/open/close/wifi etc.) taken over serial. Diagnosis and control over serial are
+    //   possible even before Wi-Fi setup. Once it moves to STA, Serial is HomeSpan only.
     Cli::handleSerial();
 
-    // 온보드 LED: AP 대기색 유지하되 상태 변화 시 도어 색으로 갱신
+    // on-board LED: keep the AP waiting colour, but update to the door colour on a state change
     static DoorSense::State s_apLedState = DoorSense::ST_UNKNOWN;
     DoorSense::State now = DoorSense::state();
     if (now != s_apLedState) {

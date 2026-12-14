@@ -1,19 +1,19 @@
 // =============================================================================
-// time_provider.h — NTP 기반 실시간 + 시간 포맷 제공자
+// time_provider.h — NTP-based real time + time-format provider
 // -----------------------------------------------------------------------------
-// 목적
-//   - WiFi 연결 후 NTP 서버에서 한국 시간을 동기화하여 로그에 실시간 표시
-//   - 동기화 전(부팅 직후, WiFi 연결 전)엔 millis() 경과시간으로 fallback
-//   - app_log.cpp 의 formatTimestamp가 이 모듈에 위임
+// Purpose
+//   - after Wi-Fi connects, synchronise Korea time from an NTP server and show real time in the logs
+//   - before sync (just after boot, before Wi-Fi connects) fall back to millis() elapsed time
+//   - formatTimestamp in app_log.cpp delegates to this module
 //
-// 동기화 흐름
-//   1) 부팅 직후: synced=false, 로그는 "00:01:23.456" (millis 경과)
-//   2) WiFi 연결 후 begin() 호출: NTP 서버에 시간 요청
-//   3) 응답 수신 (보통 1~3초): synced=true 전환
-//   4) 이후 로그: "260509-14:23:45.123" (YYMMDD-HH:MM:SS.mmm)
+// Synchronisation flow
+//   1) just after boot: synced=false, logs are "00:01:23.456" (millis elapsed)
+//   2) begin() called after Wi-Fi connects: request time from the NTP server
+//   3) reply received (usually 1~3 s): switch to synced=true
+//   4) logs from then on: "260509-14:23:45.123" (YYMMDD-HH:MM:SS.mmm)
 //
-// 표준시 오프셋은 Settings(gmtOffsetSec)에서 읽어 적용한다. 기본 KST(UTC+9).
-// 설정에서 변경 시 applyTimezone()으로 재부팅 없이 즉시 반영된다.
+// The time-zone offset is read from Settings (gmtOffsetSec) and applied. Default KST (UTC+9).
+// When changed in the settings, applyTimezone() applies it at once without a reboot.
 // =============================================================================
 #pragma once
 
@@ -21,26 +21,26 @@
 
 class TimeProvider {
 public:
-  // STA 모드 진입 후 호출. NTP 서버에 시간 동기화 요청.
-  // 비동기 — 즉시 리턴, 실제 동기화는 백그라운드에서.
+  // Call after entering STA mode. Requests time synchronisation from the NTP server.
+  // Asynchronous — returns immediately; the actual sync happens in the background.
   static void begin();
 
-  // 표준시 오프셋을 Settings에서 다시 읽어 즉시 적용 (재부팅 불필요).
-  //   웹/CLI에서 gmtOffsetSec를 바꾼 직후 호출하면 이후 시각 표시에 바로 반영.
+  // Re-read the time-zone offset from Settings and apply it at once (no reboot needed).
+  //   Call right after gmtOffsetSec is changed from the web/CLI and later time displays reflect it at once.
   static void applyTimezone();
 
-  // 현재 동기화 상태
+  // Current sync state
   static bool isSynced();
 
-  // 마지막 동기화 시점 (millis). 동기화 전엔 0.
+  // Time of the last sync (millis). 0 before sync.
   static uint32_t lastSyncMs();
 
-  // 로그용 타임스탬프 포맷.
-  //   - synced=true:  "YYMMDD-HH:MM:SS.mmm"  (19자)
-  //   - synced=false: "HH:MM:SS.mmm"          (12자, 부팅 후 경과시간)
-  // bufsz는 최소 20 권장 (널 종료 포함).
+  // Timestamp format for logs.
+  //   - synced=true:  "YYMMDD-HH:MM:SS.mmm"  (19 chars)
+  //   - synced=false: "HH:MM:SS.mmm"          (12 chars, time since boot)
+  // bufsz of at least 20 recommended (including the null terminator).
   static void formatTimestamp(char* buf, size_t bufsz);
 
-  // 단순 epoch 초 반환. 동기화 전엔 0.
+  // Returns plain epoch seconds. 0 before sync.
   static time_t epochNow();
 };

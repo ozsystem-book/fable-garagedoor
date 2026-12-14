@@ -3,8 +3,8 @@
 // =============================================================================
 #include "log_ring.h"
 
-// 한 라인 = 가변 길이 (실제 strlen 기준 + 시작 seq 4바이트)
-// 단순화 위해 고정 길이로 가는 게 안전함. 200B * 256 = 51KB
+// One line = variable length (actual strlen + 4-byte start seq)
+// For simplicity a fixed length is the safe choice. 200B * 256 = 51KB
 struct LogEntry {
   uint32_t seq;
   uint32_t ts_ms;
@@ -12,10 +12,10 @@ struct LogEntry {
 };
 
 static LogEntry s_buf[RING_LOG_SIZE];
-static volatile uint32_t s_head    = 0;       // 다음 쓸 인덱스
-static volatile uint32_t s_seqNext = 1;        // 다음 부여할 seq (1부터 시작)
+static volatile uint32_t s_head    = 0;       // next index to write
+static volatile uint32_t s_seqNext = 1;        // next seq to assign (starts at 1)
 
-// 다중 태스크 동시 push 보호용
+// Protection against simultaneous pushes from several tasks
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void RingLog::begin() {
@@ -37,7 +37,7 @@ void RingLog::push(const char* line) {
   LogEntry& e = s_buf[s_head];
   e.seq = s_seqNext++;
   e.ts_ms = millis();
-  // 안전 복사 + 개행 제거
+  // safe copy + strip newlines
   size_t i = 0;
   for (; i < LOG_LINE_MAX - 1 && line[i]; i++) {
     char c = line[i];
@@ -57,19 +57,19 @@ void RingLog::clear() {
   begin();
 }
 
-// since보다 큰 seq를 가진 항목들을 시간순으로 dump
+// Dump, in time order, the entries whose seq is greater than since
 size_t RingLog::dumpSince(uint32_t since, Print& dest, size_t maxLines, uint32_t& out_lastSeq) {
   out_lastSeq = since;
   size_t count = 0;
 
-  // ring 전체를 시간순으로 순회: 가장 오래된 항목부터
-  // 가장 오래된 = head 위치 (다음 덮어쓸 자리)
+  // walk the whole ring in time order: oldest entry first
+  // oldest = the head position (the next slot to overwrite)
   uint32_t startIdx = s_head;
   for (size_t k = 0; k < RING_LOG_SIZE && count < maxLines; k++) {
     uint32_t idx = (startIdx + k) % RING_LOG_SIZE;
     LogEntry& e = s_buf[idx];
-    if (e.seq == 0) continue;          // 비어있는 슬롯 (초기화 직후)
-    if (e.seq <= since) continue;      // 이미 본 항목
+    if (e.seq == 0) continue;          // empty slot (just after initialisation)
+    if (e.seq <= since) continue;      // already seen
 
     dest.println(e.text);
     if (e.seq > out_lastSeq) out_lastSeq = e.seq;
@@ -78,13 +78,13 @@ size_t RingLog::dumpSince(uint32_t since, Print& dest, size_t maxLines, uint32_t
   return count;
 }
 
-// JSON 출력 - Web Console 로그 탭에서 폴링
+// JSON output - polled by the Web Console Log tab
 void RingLog::dumpJson(uint32_t since, Print& dest, size_t maxLines) {
   uint32_t lastSeq = since;
   bool first = true;
   size_t count = 0;
 
-  // 먼저 헤더
+  // header first
   dest.print("{\"lines\":[");
 
   uint32_t startIdx = s_head;
@@ -97,7 +97,7 @@ void RingLog::dumpJson(uint32_t since, Print& dest, size_t maxLines) {
     if (!first) dest.print(',');
     first = false;
 
-    // JSON 이스케이프 - " \ 만 처리 (제어문자는 push에서 이미 걸러짐)
+    // JSON escaping - only " and \ (control characters were already filtered in push)
     dest.printf("{\"s\":%u,\"t\":%u,\"m\":\"", (unsigned)e.seq, (unsigned)e.ts_ms);
     for (size_t i = 0; e.text[i]; i++) {
       char c = e.text[i];

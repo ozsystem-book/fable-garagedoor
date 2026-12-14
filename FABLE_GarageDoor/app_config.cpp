@@ -1,17 +1,17 @@
 // =============================================================================
 // app_config.cpp
-//   Settings 클래스 NVS 영속화 구현
-//   - Preferences (NVS) 사용, 변경 감지 write (동일값이면 skip → 페이지 마모 최소화)
-//   - 값 검증 실패 시 false 반환, NVS 변경 없음
+//   NVS persistence implementation of the Settings class
+//   - uses Preferences (NVS), change-detecting write (skip if the value is the same → minimal page wear)
+//   - returns false on a failed value check, with NVS unchanged
 // =============================================================================
 #include "app_config.h"
 #include <Preferences.h>
 #include <stdlib.h>   // labs()
 
-// 전역 인스턴스
+// Global instance
 Settings settings;
 
-// 트리거 출처 → 문자열 (로그 포맷에 사용)
+// Trigger source → string (used in the log format)
 const char* triggerSourceName(TriggerSource s) {
   switch (s) {
     case SRC_HOMEKIT:    return "HOMEKIT";
@@ -25,10 +25,10 @@ const char* triggerSourceName(TriggerSource s) {
 }
 
 // =====================================================================
-// 로드
+// Load
 // =====================================================================
-// NVS에서 값 로드. 키가 없으면 기본값 그대로 유지하고 NVS에는 저장하지 않음
-// (첫 set() 시점에 처음으로 NVS에 기록됨 → 마모 최소화)
+// Load values from NVS. If a key is absent, keep the default and do not store it in NVS
+// (it is first written to NVS at the first set() → minimal wear)
 void Settings::begin() {
   Preferences p;
   if (p.begin(NVS_NS_CFG, true)) {          // read-only
@@ -37,7 +37,7 @@ void Settings::begin() {
     _hsLogLevel   = p.getUChar (NVS_KEY_HS_LOG_LEVEL, 0);
     _ledBright    = p.getUChar (NVS_KEY_LED_BRIGHT,   DEFAULT_LED_BRIGHTNESS);
     _obstEnabled  = p.getBool  (NVS_KEY_OBST_ENABLED, OBST_DEFAULT_ENABLED);
-    _txPower      = p.getLong  (NVS_KEY_TX_POWER,     DEFAULT_TX_POWER);   // 음수 가능 → getLong
+    _txPower      = p.getLong  (NVS_KEY_TX_POWER,     DEFAULT_TX_POWER);   // may be negative → getLong
     _apChannel    = p.getUChar (NVS_KEY_AP_CHANNEL,   DEFAULT_AP_CHANNEL);
     _webUser      = p.getString(NVS_KEY_WEB_USER,     "admin");
     _webPass      = p.getString(NVS_KEY_WEB_PASS,     "change-me");
@@ -49,14 +49,14 @@ void Settings::begin() {
     _mailEvtMask  = p.getUChar (NVS_KEY_MAIL_EVT_MASK, 0xFF);
     p.end();
   }
-  // mail_last_ip는 NVS에 저장하지 않는다 (RAM 전용).
-  //   부팅 세션 내 IP 변경 감지 용도라 영속이 불필요하고,
-  //   부팅마다 write하던 것이 flash 마모의 원인이었으므로 제거.
+  // mail_last_ip is not stored in NVS (RAM only).
+  //   it is only for IP change detection within the boot session, so persistence is unnecessary,
+  //   and writing it on every boot was a cause of flash wear, so it was removed.
   _mailLastIp = "";
 }
 
 // =====================================================================
-// 기본값 복원
+// Restore defaults
 // =====================================================================
 void Settings::resetToDefaults() {
   _gmtOffsetSec = DEFAULT_GMT_OFFSET_SEC;
@@ -78,12 +78,12 @@ void Settings::resetToDefaults() {
 
   Preferences p;
   p.begin(NVS_NS_CFG, false);
-  p.clear();                    // 네임스페이스 전체 삭제 (WiFi 자격증명 포함)
+  p.clear();                    // delete the whole namespace (including the Wi-Fi credentials)
   p.end();
 }
 
 // =====================================================================
-// Setters - 변경 감지 write
+// Setters - change-detecting write
 // =====================================================================
 #define NVS_PUT(fn, key, val)                 \
   do {                                        \
@@ -110,7 +110,7 @@ bool Settings::setLogLevel(uint8_t v) {
 }
 
 bool Settings::setHsLogLevel(uint8_t v) {
-  if (v > 2) return false;                        // HomeSpan 로그레벨 0~2
+  if (v > 2) return false;                        // HomeSpan log level 0~2
   if (_hsLogLevel == v) return true;
   _hsLogLevel = v;
   NVS_PUT(putUChar, NVS_KEY_HS_LOG_LEVEL, v);
@@ -131,8 +131,8 @@ bool Settings::setObstEnabled(bool v) {
   return true;
 }
 
-// TX 파워: 임의 정수를 가장 가까운 유효 wifi_power_t 값으로 스냅.
-//   0 = 칩 기본(최대) 유지.
+// TX power: snap an arbitrary integer to the nearest valid wifi_power_t value.
+//   0 = keep the chip default (maximum).
 static int32_t snapTxPower(long p) {
   static const int valid[] = {-4, 8, 20, 28, 34, 44, 52, 60, 68, 74, 76, 78};
   if (p == 0) return 0;
@@ -148,7 +148,7 @@ bool Settings::setTxPower(int32_t v) {
   int32_t snapped = snapTxPower(v);
   if (_txPower == snapped) return true;
   _txPower = snapped;
-  NVS_PUT(putLong, NVS_KEY_TX_POWER, snapped);   // 음수 가능 → putLong
+  NVS_PUT(putLong, NVS_KEY_TX_POWER, snapped);   // may be negative → putLong
   return true;
 }
 
@@ -177,7 +177,7 @@ bool Settings::setWebPass(const String& v) {
 }
 
 bool Settings::setSetupCode(const String& v) {
-  // 8자리 숫자만 허용
+  // only 8 digits allowed
   if (v.length() != 8) return false;
   for (size_t i = 0; i < 8; i++)
     if (!isdigit((int)v[i])) return false;
@@ -225,7 +225,7 @@ bool Settings::setMailEventMask(uint8_t v) {
   return true;
 }
 
-// RAM 전용 - NVS write 없음
+// RAM only - no NVS write
 bool Settings::setMailLastIp(const String& v) {
   _mailLastIp = v;
   return true;

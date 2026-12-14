@@ -15,12 +15,12 @@ static DNSServer  s_dns;
 static uint32_t   s_startMs = 0;
 
 // =====================================================================
-// HTML 페이지 (단일 파일, 다크/라이트 자동)
+// HTML page (single file, automatic dark/light)
 // =====================================================================
-// PROGMEM에 두기 위해 R"rawliteral( ... )rawliteral" 사용
+// R"rawliteral( ... )rawliteral" is used to keep it in PROGMEM
 static const char PORTAL_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
@@ -97,62 +97,62 @@ button.secondary{background:transparent; color:var(--accent); border:1px solid v
 <body>
 <div class="container">
   <h1>FABLE GarageDoor</h1>
-  <p class="sub">HomeKit 차고문 컨트롤러 · WiFi 초기 설정</p>
+  <p class="sub">HomeKit garage door controller · initial Wi-Fi setup</p>
 
   <div class="card" id="fallbackNotice" style="display:none">
-    <h2 style="color:var(--danger)">⚠️ 이전 WiFi 연결 실패</h2>
+    <h2 style="color:var(--danger)">⚠️ Previous Wi-Fi connection failed</h2>
     <p style="margin:8px 0;font-size:14px;color:var(--muted)">
-      저장된 SSID <b id="storedSsid">-</b> 에 연결하지 못해 설정 모드로 진입했습니다.<br>
-      라우터가 일시적으로 꺼진 거라면 재시도, 비밀번호가 바뀌었다면 새로 입력하세요.
+      Could not connect to the saved SSID <b id="storedSsid">-</b>, so setup mode was entered.<br>
+      If the router was only switched off for a while, retry; if the password changed, enter it again.
     </p>
-    <button class="secondary" onclick="retryStored()" style="margin-top:8px">기존 SSID 다시 시도</button>
+    <button class="secondary" onclick="retryStored()" style="margin-top:8px">Retry the saved SSID</button>
   </div>
 
   <div class="card">
-    <h2>주변 WiFi 네트워크</h2>
+    <h2>Nearby Wi-Fi networks</h2>
     <div id="networks">
       <div style="text-align:center;color:var(--muted);padding:20px">
-        <span class="spinner"></span>스캔 중...
+        <span class="spinner"></span>Scanning...
       </div>
     </div>
-    <button class="secondary" onclick="scan()" id="rescan" style="margin-top:8px">다시 스캔</button>
+    <button class="secondary" onclick="scan()" id="rescan" style="margin-top:8px">Scan again</button>
   </div>
 
   <div class="card">
-    <h2>접속 정보 입력</h2>
-    <label>SSID (네트워크 이름)</label>
-    <input type="text" id="ssid" placeholder="네트워크 이름" autocomplete="off">
-    <label>비밀번호</label>
-    <input type="password" id="pass" placeholder="비밀번호" autocomplete="off">
-    <label class="toggle"><input type="checkbox" onchange="document.getElementById('pass').type=this.checked?'text':'password'"> 비밀번호 표시</label>
-    <button onclick="save()" id="saveBtn">저장하고 재부팅</button>
+    <h2>Connection details</h2>
+    <label>SSID (network name)</label>
+    <input type="text" id="ssid" placeholder="Network name" autocomplete="off">
+    <label>Password</label>
+    <input type="password" id="pass" placeholder="Password" autocomplete="off">
+    <label class="toggle"><input type="checkbox" onchange="document.getElementById('pass').type=this.checked?'text':'password'"> Show password</label>
+    <button onclick="save()" id="saveBtn">Save and reboot</button>
     <div id="status"></div>
   </div>
 
   <div class="card">
-    <h2>Gmail 알림 설정 <span style="font-size:11px;color:var(--muted);font-weight:400">(선택)</span></h2>
+    <h2>Gmail notification settings <span style="font-size:11px;color:var(--muted);font-weight:400">(optional)</span></h2>
     <label class="toggle">
-      <input type="checkbox" id="mailEn" onchange="toggleMailFields()"> Gmail 알림 사용함
+      <input type="checkbox" id="mailEn" onchange="toggleMailFields()"> Use Gmail notifications
     </label>
     <div id="mailFields" style="opacity:.5; pointer-events:none">
-      <label>발신자 메일 (Gmail)</label>
+      <label>Sender mail (Gmail)</label>
       <input type="email" id="mailFrom" placeholder="me@gmail.com" autocomplete="off">
-      <label>앱 비밀번호 (16자, 공백 무관)</label>
+      <label>App password (16 chars, spaces ignored)</label>
       <input type="password" id="mailPass" placeholder="xxxx xxxx xxxx xxxx" autocomplete="off">
-      <label class="toggle"><input type="checkbox" onchange="document.getElementById('mailPass').type=this.checked?'text':'password'"> 비밀번호 표시</label>
-      <label>수신자 메일 (비우면 발신자와 동일)</label>
+      <label class="toggle"><input type="checkbox" onchange="document.getElementById('mailPass').type=this.checked?'text':'password'"> Show password</label>
+      <label>Recipient mail (empty = same as sender)</label>
       <input type="email" id="mailTo" placeholder="alert@example.com" autocomplete="off">
     </div>
     <p style="font-size:11px; color:var(--muted); margin-top:8px; line-height:1.6">
-      ℹ️ Google 계정 → 보안 → 2단계 인증 → 앱 비밀번호에서 발급<br>
-      ℹ️ 첫 IP 통보, 비정상 재부팅 등 중요 이벤트만 발송<br>
-      ⚠️ 일반 비밀번호 ❌, 앱 비밀번호만 사용 ⭕
+      ℹ️ Issue it under Google Account → Security → 2-Step Verification → App passwords<br>
+      ℹ️ Only important events such as the first IP notice and abnormal reboots are sent<br>
+      ⚠️ Not your normal password ❌, an app password only ⭕
     </p>
   </div>
 
   <p style="text-align:center;color:var(--muted);font-size:12px;margin-top:20px">
-    저장 후 약 10초 뒤 새 WiFi에 자동 접속됩니다.<br>
-    이 AP는 자동으로 사라집니다.
+    About 10 seconds after saving it connects to the new Wi-Fi automatically.<br>
+    This AP will disappear automatically.
   </p>
 </div>
 
@@ -167,15 +167,15 @@ function scan(){
   const root = document.getElementById('networks');
   const btn = document.getElementById('rescan');
   btn.disabled = true;
-  root.innerHTML = '<div style="text-align:center;color:var(--muted);padding:20px"><span class="spinner"></span>스캔 중...</div>';
+  root.innerHTML = '<div style="text-align:center;color:var(--muted);padding:20px"><span class="spinner"></span>Scanning...</div>';
   fetch('/api/scan').then(r => r.json()).then(data => {
     if(!data.networks || data.networks.length === 0){
-      root.innerHTML = '<div style="text-align:center;color:var(--muted);padding:20px">발견된 네트워크가 없습니다</div>';
+      root.innerHTML = '<div style="text-align:center;color:var(--muted);padding:20px">No networks found</div>';
     } else {
       root.innerHTML = data.networks.map(n => `
         <div class="network" onclick="pick('${n.ssid.replace(/'/g,"\\'")}', this)">
           <div>
-            <div class="ssid">${n.ssid || '(이름 없음)'}</div>
+            <div class="ssid">${n.ssid || '(no name)'}</div>
           </div>
           <div>
             <span class="rssi">${rssiBars(n.rssi)} ${n.rssi}dBm</span>
@@ -186,7 +186,7 @@ function scan(){
     }
     btn.disabled = false;
   }).catch(e => {
-    root.innerHTML = '<div style="text-align:center;color:var(--danger);padding:20px">스캔 실패</div>';
+    root.innerHTML = '<div style="text-align:center;color:var(--danger);padding:20px">Scan failed</div>';
     btn.disabled = false;
   });
 }
@@ -207,35 +207,35 @@ function save(){
   const pass = document.getElementById('pass').value;
   const status = document.getElementById('status');
   const btn = document.getElementById('saveBtn');
-  if(!ssid){ status.className='status error'; status.textContent='SSID를 입력하세요'; return; }
+  if(!ssid){ status.className='status error'; status.textContent='Enter an SSID'; return; }
 
-  // 메일 정보 (선택)
+  // mail details (optional)
   const mailEn = document.getElementById('mailEn').checked;
   const mailFrom = document.getElementById('mailFrom').value.trim();
-  // Gmail 앱 비밀번호 입력 자동 정제
-  //   표시 형식: 'xxxx xxxx xxxx xxxx' (4자×4묶음, 공백 포함 19자)
-  //   실제 값  : 공백 제외 16자
-  //   사용자가 화면에서 그대로 복사하는 경우가 흔하므로 입력 단계에서
-  //   자동으로 공백 제거. (web console의 saveMailPass()와 동일한 처리)
+  // Automatic clean-up of the Gmail app password input
+  //   display format: 'xxxx xxxx xxxx xxxx' (4 groups of 4, 19 chars with spaces)
+  //   actual value  : 16 chars without spaces
+  //   Users often copy it straight from the screen, so spaces are removed
+  //   automatically at input. (the same handling as saveMailPass() in the web console)
   const mailPass = document.getElementById('mailPass').value.replace(/\s+/g, '');
   const mailTo = document.getElementById('mailTo').value.trim();
 
   if(mailEn){
     if(!mailFrom || mailFrom.indexOf('@') < 0){
       status.className='status error';
-      status.textContent='발신자 메일 형식이 올바르지 않습니다';
+      status.textContent='The sender mail format is not valid';
       return;
     }
     if(!mailPass){
       status.className='status error';
-      status.textContent='앱 비밀번호를 입력하세요';
+      status.textContent='Enter the app password';
       return;
     }
   }
 
   btn.disabled = true;
   status.className = 'status';
-  status.innerHTML = '<span class="spinner"></span>저장 중...';
+  status.innerHTML = '<span class="spinner"></span>Saving...';
   const fd = new FormData();
   fd.append('ssid', ssid);
   fd.append('pass', pass);
@@ -248,21 +248,21 @@ function save(){
   fetch('/api/save', { method:'POST', body:fd }).then(r => r.json()).then(data => {
     if(data.ok){
       let extra = '';
-      if(mailEn) extra = '<br>📧 부팅 후 메일로 IP 주소를 받아보세요.';
-      status.innerHTML = '✓ 저장 완료. 약 10초 후 재부팅됩니다.' + extra;
+      if(mailEn) extra = '<br>📧 After the boot you will receive the IP address by mail.';
+      status.innerHTML = '✓ Saved. Rebooting in about 10 seconds.' + extra;
     } else {
       status.className = 'status error';
-      status.textContent = data.error || '저장 실패';
+      status.textContent = data.error || 'Save failed';
       btn.disabled = false;
     }
   }).catch(e => {
-    // 재부팅으로 인한 연결 끊김 = 정상
-    status.innerHTML = '✓ 재부팅 중...';
+    // a disconnect caused by the reboot = normal
+    status.innerHTML = '✓ Rebooting...';
   });
 }
 window.addEventListener('load', () => {
   scan();
-  // fallback 모드 여부 체크
+  // check whether this is fallback mode
   fetch('/api/info').then(r => r.json()).then(d => {
     if(d.fallback){
       document.getElementById('fallbackNotice').style.display = 'block';
@@ -271,9 +271,9 @@ window.addEventListener('load', () => {
   }).catch(()=>{});
 });
 function retryStored(){
-  if(!confirm('저장된 SSID로 다시 시도하시겠습니까? 기기가 재부팅됩니다.')) return;
+  if(!confirm('Retry with the saved SSID? The device will reboot.')) return;
   fetch('/api/retry', {method:'POST'}).then(()=>{
-    document.body.innerHTML = '<div style="text-align:center;padding:60px;color:var(--accent)">재부팅 중...</div>';
+    document.body.innerHTML = '<div style="text-align:center;padding:60px;color:var(--accent)">Rebooting...</div>';
   });
 }
 </script>
@@ -282,27 +282,27 @@ function retryStored(){
 )rawliteral";
 
 // =====================================================================
-// 라우트 핸들러
+// Route handlers
 // =====================================================================
 static void handleRoot() {
   s_http.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
 }
 
-// WiFi 스캔 결과 JSON
+// Wi-Fi scan result JSON
 static void handleScan() {
   LOGD("PORTAL", "WiFi scan requested");
 
-  // softAP 모드 + 스캔이 가능하지만 시간이 걸리므로 sync 스캔
+  // scanning is possible in softAP mode but takes time, so a synchronous scan
   int n = WiFi.scanNetworks(false, false);  // async=false, show_hidden=false
 
   String json = "{\"networks\":[";
   bool first = true;
   for (int i = 0; i < n; i++) {
     String ssid = WiFi.SSID(i);
-    if (ssid.length() == 0) continue;       // 숨김 SSID 무시
+    if (ssid.length() == 0) continue;       // ignore hidden SSIDs
     if (!first) json += ",";
     first = false;
-    // SSID 내 따옴표 이스케이프
+    // escape quotes inside the SSID
     String escaped;
     for (size_t j = 0; j < ssid.length(); j++) {
       char c = ssid[j];
@@ -320,7 +320,7 @@ static void handleScan() {
   s_http.send(200, "application/json", json);
 }
 
-// 자격증명 저장 후 재부팅
+// Save the credentials, then reboot
 static void handleSave() {
   if (!s_http.hasArg("ssid")) {
     s_http.send(400, "application/json", "{\"ok\":false,\"error\":\"missing ssid\"}");
@@ -341,14 +341,14 @@ static void handleSave() {
   LOGI("PORTAL", "Saving credentials: ssid='%s' pass_len=%u",
        ssid.c_str(), (unsigned)pass.length());
 
-  // 메일 정보 (선택)
+  // mail details (optional)
   bool mailEn = s_http.hasArg("mail_en") && s_http.arg("mail_en") == "1";
   if (mailEn) {
     String mailFrom = s_http.hasArg("mail_from") ? s_http.arg("mail_from") : "";
     String mailPass = s_http.hasArg("mail_pass") ? s_http.arg("mail_pass") : "";
     String mailTo   = s_http.hasArg("mail_to")   ? s_http.arg("mail_to")   : "";
 
-    // 검증 - 빈값/너무 김
+    // validation - empty / too long
     if (mailFrom.length() == 0 || mailFrom.length() > 100 ||
         mailFrom.indexOf('@') < 0) {
       s_http.send(400, "application/json",
@@ -367,25 +367,25 @@ static void handleSave() {
     }
 
     // -----------------------------------------------------------------
-    // 메일 NVS write 5건
+    // 5 mail NVS writes
     // -----------------------------------------------------------------
     settings.setMailFrom(mailFrom);
     settings.setMailPass(mailPass);
     settings.setMailTo(mailTo);
     settings.setMailEnabled(true);
-    settings.setMailEventMask(0xFF);   // 모든 이벤트 ON
+    settings.setMailEventMask(0xFF);   // all events ON
     LOGI("PORTAL", "Mail credentials saved: from='%s' to='%s'",
          mailFrom.c_str(),
          mailTo.length() > 0 ? mailTo.c_str() : "(=from)");
 
-    // 진단 - 비밀번호 저장값 확인용 (평문 금지)
-    //   Gmail 앱 비밀번호는 16자. 만약 공백이 섞이면 16+N자로 들어옴
-    //   여기서 출력한 sum과 다음 부팅의 mail_notifier::begin()이 출력하는
-    //   sum이 일치하면 NVS 저장이 정상이라는 강한 증거.
-    //   세 시점의 sum을 모두 비교하여 흐름 검증 가능:
-    //     1) portal 저장 시점 (여기)
-    //     2) 부팅 시 NVS 로드 (mail_notifier::begin)
-    //     3) SMTP 발송 직전 (mail_notifier::sendNow)
+    // Diagnosis - for checking the stored password value (no plain text)
+    //   A Gmail app password is 16 chars. If spaces are mixed in, it comes in as 16+N chars
+    //   If the sum printed here matches the sum printed by mail_notifier::begin() on the
+    //   next boot, it is strong evidence that the NVS save is fine.
+    //   The flow can be verified by comparing the sums at all three points:
+    //     1) at portal save (here)
+    //     2) NVS load at boot (mail_notifier::begin)
+    //     3) right before the SMTP send (mail_notifier::sendNow)
     {
       uint32_t sum = 0;
       for (size_t i = 0; i < mailPass.length(); i++) sum += (uint8_t)mailPass[i];
@@ -398,27 +398,27 @@ static void handleSave() {
            sum);
     }
 
-    // 메일 NVS write 5건 모두 flush 완료 대기
-    //   각 setMailXxx은 putString/putBool/putUChar로 NVS에 즉시 commit하지만
-    //   page rotation 등 비동기 작업이 이어질 수 있어 충분한 대기 필요.
-    //   직후 saveCredentialsAndReboot()에서 또 putString × 2가 들어가므로,
-    //   여기서 한 번 진정시키지 않으면 누적된 비동기 작업이 partial write
-    //   위험 영역에 들어갈 수 있다.
-    //   부록 H "NVS flush 가이드라인" 참고
+    // Wait for all 5 mail NVS writes to finish flushing
+    //   Each setMailXxx commits to NVS at once with putString/putBool/putUChar, but
+    //   asynchronous work such as page rotation can continue, so enough waiting is needed.
+    //   Right after this, saveCredentialsAndReboot() adds another putString × 2, so if
+    //   things are not settled here once, the accumulated asynchronous work can enter
+    //   partial-write danger territory.
+    //   See Appendix H "NVS flush guidelines"
     delay(800);
   } else {
     settings.setMailEnabled(false);
     LOGI("PORTAL", "Mail notifications disabled");
-    delay(300);                           // 단일 NVS write flush
+    delay(300);                           // single NVS write flush
   }
 
   // -----------------------------------------------------------------
-  // 응답 먼저 보내고 → WiFi 자격증명 저장 + 재부팅
+  // send the response first → save the Wi-Fi credentials + reboot
   // -----------------------------------------------------------------
-  // 클라이언트가 응답을 받기 전에 재부팅하면 브라우저는 "연결 끊김" 에러로
-  // 표시하므로, send + flush + delay 후에 재부팅 흐름 진입.
-  // saveCredentialsAndReboot 내부의 NVS flush 대기(2초)와 위 메일 flush
-  // 대기(800ms)가 합쳐져 충분히 안전한 마진 확보.
+  // If it reboots before the client receives the response, the browser shows a
+  // "connection lost" error, so the reboot flow starts after send + flush + delay.
+  // The NVS flush wait inside saveCredentialsAndReboot (2 s) plus the mail flush
+  // wait above (800ms) give a sufficiently safe margin.
   s_http.send(200, "application/json", "{\"ok\":true}");
   s_http.client().flush();
   delay(500);
@@ -426,30 +426,30 @@ static void handleSave() {
   WifiManager::saveCredentialsAndReboot(ssid, pass);
 }
 
-// 캡티브 감지용 - iOS Safari/Android Chrome 모두 / 로 리다이렉트
+// For captive detection - redirect both iOS Safari and Android Chrome to /
 static void handleCaptive() {
   s_http.sendHeader("Location", "http://" AP_IP_ADDR "/", true);
   s_http.send(302, "text/plain", "");
 }
 
-// 알 수 없는 경로 - 일단 메인으로
+// Unknown path - go to the main page for now
 static void handleNotFound() {
   s_http.sendHeader("Location", "http://" AP_IP_ADDR "/", true);
   s_http.send(302, "text/plain", "");
 }
 
-// AP 진입 사유 조회 (fallback 여부 + 저장된 SSID)
-// 처음 부팅 시 fallback 플래그는 이미 클리어됐으므로, 자격증명 보유 여부로 추정
+// Query why AP mode was entered (fallback or not + the saved SSID)
+// On the first boot the fallback flag has already been cleared, so it is inferred from whether credentials exist
 static void handleApiInfo() {
-  // 자격증명이 있으면서 AP 모드로 진입했다면 = fallback 케이스
-  // (없으면 = 첫 부팅, 자격증명 입력하라는 정상 케이스)
+  // credentials exist and yet AP mode was entered = the fallback case
+  // (none = first boot, the normal case asking for credentials)
   bool fallback = WifiManager::hasCredentials();
   String ssid = fallback ? WifiManager::ssid() : "";
 
   String json = "{\"fallback\":";
   json += fallback ? "true" : "false";
   json += ",\"stored_ssid\":\"";
-  // SSID 이스케이프 - 따옴표/백슬래시
+  // SSID escaping - quotes/backslashes
   for (size_t i = 0; i < ssid.length(); i++) {
     char c = ssid[i];
     if (c == '"' || c == '\\') json += '\\';
@@ -460,32 +460,32 @@ static void handleApiInfo() {
   s_http.send(200, "application/json", json);
 }
 
-// 기존 SSID로 재시도 - 자격증명 보존, fallback 플래그도 보존되지 않은 채 재부팅
+// Retry with the saved SSID - credentials kept, reboot without keeping the fallback flag either
 static void handleApiRetry() {
   s_http.send(200, "application/json", "{\"ok\":true}");
   s_http.client().flush();
   delay(500);
-  WifiManager::retryStoredCredentials();   // 내부에서 ESP.restart()
+  WifiManager::retryStoredCredentials();   // ESP.restart() inside
 }
 
 // =====================================================================
-// 시작/폴링
+// Start/polling
 // =====================================================================
 void CaptivePortal::begin() {
   s_startMs = millis();
 
-  // DNS 하이재킹 - 모든 도메인을 AP IP로 응답
+  // DNS hijacking - answer every domain with the AP IP
   s_dns.setErrorReplyCode(DNSReplyCode::NoError);
   s_dns.start(53, "*", IPAddress(192, 168, 4, 1));
 
-  // HTTP 라우트
+  // HTTP routes
   s_http.on("/", HTTP_GET, handleRoot);
   s_http.on("/api/scan", HTTP_GET, handleScan);
   s_http.on("/api/save", HTTP_POST, handleSave);
   s_http.on("/api/info", HTTP_GET, handleApiInfo);
   s_http.on("/api/retry", HTTP_POST, handleApiRetry);
 
-  // 각 OS별 캡티브 감지 엔드포인트 - 모두 메인으로 리다이렉트
+  // Captive detection endpoints of each OS - all redirected to the main page
   s_http.on("/generate_204", HTTP_GET, handleCaptive);          // Android
   s_http.on("/gen_204", HTTP_GET, handleCaptive);
   s_http.on("/hotspot-detect.html", HTTP_GET, handleCaptive);   // iOS/macOS
@@ -505,7 +505,7 @@ void CaptivePortal::poll() {
   s_dns.processNextRequest();
   s_http.handleClient();
 
-  // 무활동 타임아웃 - 일정 시간 동안 방치되면 재부팅하여 다시 STA 시도
+  // Inactivity timeout - if left alone for a while, reboot and try STA again
   if (millis() - s_startMs > AP_TIMEOUT_MS) {
     LOGI("PORTAL", "AP timeout (%lus), rebooting...", AP_TIMEOUT_MS / 1000);
     delay(500);

@@ -1,25 +1,25 @@
 // =============================================================================
 // perf_probe.h
-//   런타임 부하 계측기 — "부하가 어디에 집중되는가"를 추측이 아니라 수치로 본다.
+//   Runtime load meter — see "where the load is concentrated" in numbers rather than by guessing.
 //
-//   [왜 필요한가]
-//     ESP32 는 태스크가 여러 개다. 웹이 느리다고 해서 원인이 웹 코드에 있는 것도,
-//     센서를 자주 읽는다고 해서 그게 병목인 것도 아니다. FreeRTOS 가 이미
-//     태스크별 실행시간 카운터를 갖고 있으므로, 그걸 두 번 스냅샷 떠서 차분하면
-//     태스크별 CPU 점유율이 그대로 나온다. 추측할 필요가 없다.
+//   [Why it is needed]
+//     The ESP32 runs several tasks. A slow web page does not mean the cause is in the web code,
+//     and reading a sensor often does not mean that is the bottleneck. FreeRTOS already keeps a
+//     per-task run-time counter, so taking two snapshots and differencing them gives each task's
+//     CPU share directly. No guessing needed.
 //
-//   [사용법]
-//     Web Console CLI 또는 시리얼에서:
-//       top          — 1초 샘플링, 태스크별 CPU% + loop 속도
-//       top 3000     — 3초 샘플링 (짧은 스파이크가 의심되면 길게)
+//   [Usage]
+//     from the Web Console CLI or serial:
+//       top          — 1 s sampling, per-task CPU% + loop speed
+//       top 3000     — 3 s sampling (longer if short spikes are suspected)
 //
-//   [읽는 법]
-//     loop   Hz  : 메인 loop() 초당 반복 횟수. 정상이면 수백~1000 Hz.
-//                  100 Hz 아래로 떨어지면 loop 안에서 누군가 블로킹 중이다.
-//     loop max   : 최근 1초간 loop() 1회의 최장 소요시간.
-//                  이 값이 수백 ms 면 웹/HomeKit 응답이 그만큼 밀린다.
-//     IDLE0/1 %  : 각 코어의 유휴율. 이게 곧 여유 CPU다.
-//                  IDLE1 이 10% 아래면 코어1 이 포화 상태.
+//   [How to read it]
+//     loop   Hz  : main loop() iterations per second. Normally hundreds~1000 Hz.
+//                  if it drops below 100 Hz, something inside the loop is blocking.
+//     loop max   : the longest single loop() pass over the last second.
+//                  if this is hundreds of ms, web/HomeKit responses are delayed by that much.
+//     IDLE0/1 %  : idle ratio of each core. This is the spare CPU.
+//                  if IDLE1 is below 10%, core 1 is saturated.
 // =============================================================================
 #pragma once
 
@@ -27,14 +27,14 @@
 
 namespace Perf {
 
-// loop() 최상단에서 호출. 반복 횟수와 1회 소요시간을 집계한다.
+// Call at the very top of loop(). Accumulates the iteration count and per-pass duration.
 void loopTick();
 
-uint32_t loopHz();        // 직전 1초간 loop() 반복 횟수
-uint32_t loopMaxGapUs();  // 직전 1초간 loop() 1회 최장 소요시간 (us)
+uint32_t loopHz();        // loop() iterations over the previous second
+uint32_t loopMaxGapUs();  // longest single loop() pass over the previous second (us)
 
-// 태스크별 CPU 점유율 리포트. sampleMs 동안 대기 후 차분 출력.
-//   호출한 태스크는 sampleMs 동안 블로킹된다 (진단 명령이므로 허용).
+// Per-task CPU share report. Waits sampleMs, then prints the difference.
+//   The calling task is blocked for sampleMs (acceptable for a diagnostic command).
 void printTop(Print& out, uint16_t sampleMs = 1000);
 
 }  // namespace Perf
