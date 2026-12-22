@@ -8,7 +8,7 @@ FABLE GarageDoor uses an ESP32-S3 and HomeSpan to control an existing garage doo
 
 ## Companion guide and source code
 
-The companion guide, *Build a Garage Door Controller with ESP32* (DIY Smart Home with ESP32, Book 3), is available now as an e-book. [Buy it on Apple Books](https://books.apple.com/us/book/id6848898513); Amazon Kindle and Google Play Books editions are coming soon. The guide covers relay control, the door state machine, HomeKit and installation. This repository contains the HomeSpan migration build. Check the configuration and migration notes for the pin assignments used by this build.
+The companion guide, *Build a Garage Door Controller with ESP32* (DIY Smart Home with ESP32, Book 3), is available now as an e-book. Buy it on [Apple Books](https://books.apple.com/us/book/id6848898513) or [Amazon Kindle](https://www.amazon.com/dp/B0HX7JY7MB); a Google Play Books edition is coming soon. The guide covers relay control, the door state machine, HomeKit and installation. This repository contains the HomeSpan migration build. Check the configuration and migration notes for the pin assignments used by this build.
 
 | Guide topic | Where to look in the firmware |
 | --- | --- |
